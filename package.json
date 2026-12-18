@@ -1,0 +1,12 @@
+{
+  "name": "lol-troll-builds",
+  "version": "1.0.0",
+  "description": "TrollForge — zapisuj i publikuj troll buildy z League of Legends na każdej postaci",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

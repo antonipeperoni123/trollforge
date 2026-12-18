@@ -1,0 +1,441 @@
+import { api } from '../api.js';
+import {
+  getChampion,
+  getItem,
+  getKeystone,
+  getRuneTree,
+  getSpell,
+  getTrollMeta,
+  renderStatsChipsHtml,
+} from '../ddragon.js';
+import { escapeHtml, formatDatePl, navigate, state } from '../state.js';
+import { renderTrollBadge } from '../components/buildCard.js';
+import { showToast } from '../components/toast.js';
+import { copyLolItemSet, downloadBuildCardPng, downloadLolItemSet } from '../utils/exportTools.js';
+
+export async function renderBuildDetailView(container, buildId, ctx) {
+  container.innerHTML = `<div class="loading-screen"><div class="spinner"></div><p>Ładowanie builda...</p></div>`;
+
+  let build = null;
+  try {
+    const res = await api.getBuild(buildId);
+    build = res.build;
+  } catch (err) {
+    container.innerHTML = `
+      <a href="#/explore" class="back-link">← Wróć do przeglądania</a>
+      <div class="empty-state">
+        <h3>Nie można wyświetlić builda</h3>
+        <p>${escapeHtml(err.message || 'Build nie istnieje lub jest prywatnym szkicem innego gracza.')}</p>
+        <a href="#/champions" class="btn btn-gold">Przejdź do bohaterów</a>
+      </div>
+    `;
+    return;
+  }
+
+  function render() {
+    const champ = getChampion(build.championId);
+    const champName = champ ? champ.name : build.championId;
+    const isOwner = Boolean(state.user && Number(build.authorId) === Number(state.user.id));
+    const canModerate = Boolean(isOwner || state.user?.isAdmin);
+    const trollMeta = getTrollMeta(build.trollLevel);
+
+    const primaryTree = getRuneTree(build.primaryRuneTree);
+    const keystone = getKeystone(build.keystoneId);
+    const secondaryTree = getRuneTree(build.secondaryRuneTree);
+    const spell1 = getSpell(build.spell1Id);
+    const spell2 = getSpell(build.spell2Id);
+
+    let totalGold = 0;
+    const itemsHtml = (build.items || Array(6).fill(null))
+      .slice(0, 6)
+      .map((itemId, idx) => {
+        if (!itemId) {
+          return `
+            <div class="detail-item-card" style="opacity:0.5;">
+              <div style="width:48px;height:48px;border-radius:7px;border:1px dashed var(--border);display:grid;place-items:center;">${idx + 1}</div>
+              <div>
+                <div class="detail-item-name">Pusty slot</div>
+                <div class="detail-item-gold" style="color:var(--text-muted);">—</div>
+              </div>
+            </div>
+          `;
+        }
+        const item = getItem(itemId);
+        if (item) totalGold += item.gold;
+        return `
+          <div class="detail-item-card" title="${item ? escapeHtml(item.description) : ''}">
+            ${
+              item
+                ? `<img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.name)}" />`
+                : `<div style="width:48px;height:48px;border-radius:7px;border:1px solid var(--gold);display:grid;place-items:center;">#${escapeHtml(itemId)}</div>`
+            }
+            <div>
+              <div class="detail-item-name">${escapeHtml(item ? item.name : `Przedmiot #${itemId}`)}</div>
+              <div class="detail-item-gold">${item ? `${item.gold.toLocaleString('pl-PL')} zł` : '—'}</div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const commentsHtml = (build.comments || []).length
+      ? build.comments
+          .map(
+            (c) => `
+            <div class="comment-item">
+              <div class="comment-head">
+                <div>
+                  <strong style="color:var(--gold-bright);">${escapeHtml(c.authorName)}</strong>
+                  <span style="color:var(--text-muted);font-size:12px;"> ${escapeHtml(c.authorTag)} • ${formatDatePl(c.createdAt)}</span>
+                </div>
+                ${
+                  state.user && (Number(c.authorId) === Number(state.user.id) || state.user.isAdmin)
+                    ? `<button type="button" class="btn btn-danger btn-xs" data-del-comment="${c.id}">Usuń</button>`
+                    : ''
+                }
+              </div>
+              <p class="comment-body">${escapeHtml(c.body)}</p>
+            </div>
+          `
+          )
+          .join('')
+      : `<p style="color:var(--text-muted);font-size:14px;margin:0;">Brak komentarzy. Napisz pierwszy!</p>`;
+
+    container.innerHTML = `
+      <a href="#/champion/${encodeURIComponent(build.championId)}" class="back-link">← Wróć do buildów na ${escapeHtml(champName)}</a>
+
+      <section class="champ-hero" style="min-height:220px;">
+        ${champ ? `<img class="champ-hero-bg" src="${escapeHtml(champ.splashUrl)}" alt="${escapeHtml(champName)}" onerror="this.style.display='none';" />` : ''}
+        <div class="champ-hero-scrim"></div>
+        <div class="champ-hero-content">
+          <div class="champ-hero-left">
+            ${champ ? `<img class="champ-hero-avatar" src="${escapeHtml(champ.iconUrl)}" alt="${escapeHtml(champName)}" />` : ''}
+            <div>
+              <div class="build-meta-row" style="margin-bottom:6px;">
+                <span class="lane-badge">${escapeHtml(build.lane)}</span>
+                <span class="status-badge ${build.status}">${build.status === 'draft' ? 'Szkic prywatny (widoczny tylko dla Ciebie)' : 'Opublikowany'}</span>
+                ${renderTrollBadge(build.trollLevel)}
+              </div>
+              <h1 class="hero-title" style="font-size:clamp(22px,3.2vw,34px);margin-bottom:6px;">${escapeHtml(build.title)}</h1>
+              <div style="color:var(--text-soft);font-size:14px;">
+                Bohater: <strong>${escapeHtml(champName)}</strong> •
+                Autor: <strong>${escapeHtml(build.authorName)}</strong> <span style="color:var(--text-muted);">${escapeHtml(build.authorTag)}</span> •
+                ${formatDatePl(build.createdAt)}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="detail-action-bar">
+        <div class="toolbar-group">
+          ${
+            build.status === 'published'
+              ? `
+                <button type="button" class="vote-btn ${build.hasVoted ? 'voted' : ''}" id="btn-detail-vote" style="padding:8px 14px;font-size:14px;">
+                  ▲ +1 Troll (${build.voteCount})
+                </button>
+                <button type="button" class="btn ${build.hasBookmarked ? 'btn-gold' : 'btn-outline'} btn-sm" id="btn-detail-bookmark">
+                  ${build.hasBookmarked ? '★ W ulubionych' : '☆ Zapisz'}
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-link">🔗 Link</button>
+              `
+              : `<span style="color:#e9d5ff;font-size:13px;font-weight:600;">Szkic prywatny — widoczny tylko dla Ciebie.</span>`
+          }
+          <button type="button" class="btn btn-gold btn-sm" id="btn-export-copy" title="Kopiuj JSON do importu w kliencie League of Legends">📋 Do LoL-a</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-export-json" title="Pobierz plik JSON zestawu przedmiotów">⬇ .json</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-export-png" title="Pobierz grafikę PNG gotową na Discorda">🖼 Karta PNG</button>
+        </div>
+        ${
+          canModerate
+            ? `
+            <div class="toolbar-group">
+              ${
+                build.status === 'draft'
+                  ? `<button type="button" class="btn btn-success btn-sm" id="btn-detail-publish">Opublikuj dla innych</button>`
+                  : `<button type="button" class="btn btn-ghost btn-sm" id="btn-detail-unpublish">Cofnij do szkicu</button>`
+              }
+              ${isOwner ? `<button type="button" class="btn btn-outline btn-sm" id="btn-detail-edit">Edytuj</button>` : ''}
+              <button type="button" class="btn btn-danger btn-sm" id="btn-detail-delete">Usuń</button>
+            </div>
+          `
+            : ''
+        }
+      </div>
+
+      <div class="detail-grid">
+        <div>
+          <section class="panel">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+              <h2 class="panel-title" style="margin:0;">Pełny build (6 przedmiotów)</h2>
+              <span style="font-size:14px;font-weight:700;color:#facc15;">Łączny koszt: ${totalGold.toLocaleString('pl-PL')} zł</span>
+            </div>
+            <div class="detail-items-grid">${itemsHtml}</div>
+            <div style="margin-top:16px;">
+              <div class="form-label" style="margin-bottom:8px;">Suma statystyk z przedmiotów</div>
+              ${renderStatsChipsHtml(build.items)}
+            </div>
+          </section>
+
+          ${
+            build.status === 'published'
+              ? (() => {
+                  const wins = Number(build.winCount || 0);
+                  const losses = Number(build.lossCount || 0);
+                  const totalG = wins + losses;
+                  const wr = totalG > 0 ? Math.round((wins / totalG) * 100) : null;
+                  return `
+                    <section class="panel winrate-box">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+                        <div>
+                          <h2 class="panel-title" style="margin:0;">Społecznościowy Winrate</h2>
+                          <div style="font-size:13px;color:var(--text-muted);margin-top:2px;">
+                            ${
+                              totalG > 0
+                                ? `<strong style="color:${wr >= 50 ? '#4ade80' : '#f87171'};font-size:16px;">${wr}% WR</strong> • ${wins} wygranych / ${losses} przegranych (${totalG} gier)`
+                                : 'Brak zgłoszonych gier. Zagraj i oznacz wynik!'
+                            }
+                          </div>
+                        </div>
+                        <div class="toolbar-group">
+                          <button type="button" class="btn ${build.myMatchResult === 'win' ? 'btn-success' : 'btn-ghost'} btn-sm" id="btn-match-win">🏆 Wygrałem</button>
+                          <button type="button" class="btn ${build.myMatchResult === 'loss' ? 'btn-danger' : 'btn-ghost'} btn-sm" id="btn-match-loss">💀 Przegrałem</button>
+                        </div>
+                      </div>
+                      <div class="winrate-bar">
+                        <div class="winrate-fill" style="width:${totalG > 0 ? wr : 0}%;background:${wr !== null && wr >= 50 ? '#22c55e' : '#ef4444'};"></div>
+                      </div>
+                    </section>
+                  `;
+                })()
+              : ''
+          }
+
+          <section class="panel">
+            <h2 class="panel-title">Poradnik / Jak tym grać</h2>
+            <p class="guide-text">${build.guide ? escapeHtml(build.guide) : 'Autor nie dodał jeszcze opisu. Wygląda na to, że musisz improwizować na linii!'}</p>
+            ${
+              (build.tags || []).length
+                ? `<div class="tags-row" style="margin-top:16px;">${build.tags.map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join('')}</div>`
+                : ''
+            }
+          </section>
+
+          ${
+            build.status === 'published'
+              ? `
+              <section class="panel">
+                <h2 class="panel-title">Komentarze (${(build.comments || []).length})</h2>
+                ${
+                  state.user
+                    ? `
+                    <form id="comment-form" style="margin-bottom:16px;">
+                      <textarea class="textarea" id="comment-body" rows="2" maxlength="600" placeholder="Jak poszło na linii tym buildem? Podziel się wrażeniami..." style="width:100%;margin-bottom:8px;" required></textarea>
+                      <button type="submit" class="btn btn-primary btn-sm">Dodaj komentarz</button>
+                    </form>
+                  `
+                    : `
+                    <div style="margin-bottom:16px;padding:12px;border-radius:var(--radius-sm);background:var(--bg-0);border:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                      <span style="color:var(--text-muted);font-size:13px;">Zaloguj się, aby dodać komentarz.</span>
+                      <button type="button" class="btn btn-outline btn-xs" id="btn-comment-login">Zaloguj się</button>
+                    </div>
+                  `
+                }
+                ${commentsHtml}
+              </section>
+            `
+              : ''
+          }
+        </div>
+
+        <div>
+          <section class="panel">
+            <h2 class="panel-title">Runy</h2>
+            <div class="rune-detail-row">
+              ${keystone ? `<img src="${escapeHtml(keystone.iconUrl)}" alt="${escapeHtml(keystone.name)}" />` : ''}
+              <div>
+                <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Główna (${escapeHtml(primaryTree?.name || '—')})</div>
+                <div style="font-weight:800;color:var(--gold-bright);">${escapeHtml(keystone?.name || 'Brak')}</div>
+              </div>
+            </div>
+            <div class="rune-detail-row" style="margin-bottom:0;">
+              ${secondaryTree ? `<img src="${escapeHtml(secondaryTree.iconUrl)}" alt="${escapeHtml(secondaryTree.name)}" />` : ''}
+              <div>
+                <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Drugorzędna</div>
+                <div style="font-weight:800;color:var(--gold-bright);">${escapeHtml(secondaryTree?.name || 'Brak')}</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">Czary przywoływacza</h2>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;">
+              ${[spell1, spell2]
+                .filter(Boolean)
+                .map(
+                  (s) => `
+                  <div class="detail-item-card" style="flex:1;min-width:120px;">
+                    <img src="${escapeHtml(s.iconUrl)}" alt="${escapeHtml(s.name)}" style="border-color:var(--border);" />
+                    <div class="detail-item-name">${escapeHtml(s.name)}</div>
+                  </div>
+                `
+                )
+                .join('') || '<span style="color:var(--text-muted);">Nie wybrano</span>'}
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">Umiejętności i ryzyko</h2>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+              <span style="color:var(--text-muted);font-size:13px;">Maksowanie</span>
+              <strong style="font-size:16px;color:var(--cyan);letter-spacing:0.06em;">${escapeHtml(build.skillOrder)}</strong>
+            </div>
+            <div style="padding:12px;border-radius:var(--radius-sm);background:var(--bg-0);border:1px solid ${trollMeta.color};">
+              <div style="font-weight:800;color:${trollMeta.color};margin-bottom:4px;">${'🔥'.repeat(build.trollLevel)} ${escapeHtml(trollMeta.label)} (${build.trollLevel}/5)</div>
+              <div style="font-size:13px;color:var(--text-soft);">${escapeHtml(trollMeta.desc)}</div>
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+
+    container.querySelector('#btn-detail-vote')?.addEventListener('click', async () => {
+      if (!state.user) return ctx.openLogin();
+      try {
+        const res = await api.toggleVote(build.id);
+        build.hasVoted = res.hasVoted;
+        build.voteCount = res.voteCount;
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    container.querySelector('#btn-detail-bookmark')?.addEventListener('click', async () => {
+      if (!state.user) return ctx.openLogin();
+      try {
+        const res = await api.toggleBookmark(build.id);
+        build.hasBookmarked = res.hasBookmarked;
+        showToast(
+          res.hasBookmarked ? 'Dodano do ulubionych!' : 'Usunięto z ulubionych.',
+          'success'
+        );
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    container.querySelector('#btn-copy-link')?.addEventListener('click', async () => {
+      const shareUrl = window.location.href;
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast('Link do builda skopiowany do schowka!', 'success');
+      } catch {
+        showToast(`Link: ${shareUrl}`, 'info');
+      }
+    });
+
+    container.querySelector('#btn-export-copy')?.addEventListener('click', () => copyLolItemSet(build));
+    container.querySelector('#btn-export-json')?.addEventListener('click', () => downloadLolItemSet(build));
+    container.querySelector('#btn-export-png')?.addEventListener('click', () => downloadBuildCardPng(build));
+
+    const handleMatchReport = async (result) => {
+      if (!state.user) return ctx.openLogin();
+      try {
+        const res = await api.reportMatch(build.id, result);
+        build.myMatchResult = res.myMatchResult;
+        build.winCount = res.winCount;
+        build.lossCount = res.lossCount;
+        showToast(
+          res.myMatchResult === 'win'
+            ? 'Zapisano: wygrana tym buildem!'
+            : res.myMatchResult === 'loss'
+              ? 'Zapisano: przegrana tym buildem (bywa i tak 😅)'
+              : 'Cofnięto zgłoszony wynik gry.',
+          'success'
+        );
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    };
+    container.querySelector('#btn-match-win')?.addEventListener('click', () => handleMatchReport('win'));
+    container.querySelector('#btn-match-loss')?.addEventListener('click', () => handleMatchReport('loss'));
+
+    container.querySelector('#btn-detail-publish')?.addEventListener('click', async () => {
+      try {
+        const res = await api.updateBuildStatus(build.id, 'published');
+        build = res.build;
+        await ctx.refreshStats();
+        showToast('Build został opublikowany dla innych graczy!', 'success');
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    container.querySelector('#btn-detail-unpublish')?.addEventListener('click', async () => {
+      try {
+        const res = await api.updateBuildStatus(build.id, 'draft');
+        build = res.build;
+        await ctx.refreshStats();
+        showToast('Build przeniesiony do prywatnych szkiców.', 'info');
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    container.querySelector('#btn-detail-edit')?.addEventListener('click', () => {
+      ctx.openEditBuild(build);
+    });
+
+    container.querySelector('#btn-detail-delete')?.addEventListener('click', async () => {
+      if (!confirm(`Czy na pewno chcesz usunąć build „${build.title}”?`)) return;
+      try {
+        await api.deleteBuild(build.id);
+        await ctx.refreshStats();
+        showToast('Build został usunięty.', 'info');
+        navigate('#/my-builds');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    container.querySelector('#btn-comment-login')?.addEventListener('click', () => ctx.openLogin());
+
+    container.querySelector('#comment-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = container.querySelector('#comment-body');
+      const text = input?.value.trim();
+      if (!text) return;
+      try {
+        const res = await api.addComment(build.id, text);
+        build.comments = [res.comment, ...(build.comments || [])];
+        build.commentCount = build.comments.length;
+        showToast('Dodano komentarz!', 'success');
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    container.querySelectorAll('[data-del-comment]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const cid = Number(btn.dataset.delComment);
+        try {
+          await api.deleteComment(cid);
+          build.comments = (build.comments || []).filter((c) => c.id !== cid);
+          build.commentCount = build.comments.length;
+          showToast('Komentarz usunięty.', 'info');
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+  }
+
+  render();
+}

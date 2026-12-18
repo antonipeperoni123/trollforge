@@ -1,0 +1,480 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  AppError,
+  registerUser,
+  loginUser,
+  getUserBySessionToken,
+  deleteSession,
+  listPublishedBuilds,
+  listUserBuilds,
+  getChampionBuildStats,
+  getBuildById,
+  createBuild,
+  updateBuild,
+  updateBuildStatus,
+  deleteBuild,
+  toggleVote,
+  toggleBookmark,
+  reportMatchResult,
+  addComment,
+  deleteComment,
+  checkDbHealth,
+  closeDb,
+  getAdminOverview,
+  adminListUsers,
+  adminCreateUser,
+  adminSetUserRole,
+  adminSetUserBan,
+  adminResetUserPassword,
+  adminDeleteUser,
+  adminListBuilds,
+  adminListComments,
+} from './db.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, 'public');
+const PORT = Number(process.env.PORT || 3456);
+const HOST = process.env.HOST || '0.0.0.0';
+const TRUST_PROXY = process.env.TRUST_PROXY === 'true' || process.env.TRUST_PROXY === '1';
+const FORCE_SECURE_COOKIE = process.env.FORCE_SECURE_COOKIE === 'true';
+const SESSION_COOKIE = 'tf_session';
+const MAX_BODY_BYTES = 100 * 1024;
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+};
+
+const rateBuckets = new Map();
+
+function getClientIp(req) {
+  if (TRUST_PROXY) {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) {
+      return fwd.split(',')[0].trim();
+    }
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function checkRateLimit(bucket, ip, limit, windowMs) {
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  let entry = rateBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + windowMs };
+    rateBuckets.set(key, entry);
+  }
+  entry.count += 1;
+  if (entry.count > limit) {
+    throw new AppError(429, 'Zbyt wiele żądań. Odczekaj chwilę i spróbuj ponownie.');
+  }
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of rateBuckets) {
+    if (entry.resetAt <= now) rateBuckets.delete(key);
+  }
+}, 5 * 60 * 1000).unref();
+
+function isHttpsRequest(req) {
+  if (FORCE_SECURE_COOKIE) return true;
+  if (TRUST_PROXY) {
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    if (proto === 'https') return true;
+  }
+  return Boolean(req.socket?.encrypted);
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+};
+
+function parseCookies(header) {
+  const result = {};
+  if (!header || typeof header !== 'string') return result;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) result[key] = decodeURIComponent(val);
+  }
+  return result;
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
+  const payload = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...SECURITY_HEADERS,
+    ...extraHeaders,
+  });
+  res.end(payload);
+}
+
+function makeSessionCookie(token, isSecure = false) {
+  const secureFlag = isSecure ? '; Secure' : '';
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secureFlag}`;
+}
+
+function makeClearSessionCookie(isSecure = false) {
+  const secureFlag = isSecure ? '; Secure' : '';
+  return `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`;
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        req.destroy();
+        reject(new AppError(413, 'Żądanie jest zbyt duże.'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new AppError(400, 'Nieprawidłowy format JSON.'));
+      }
+    });
+    req.on('error', () => {
+      reject(new AppError(400, 'Błąd odczytu żądania.'));
+    });
+  });
+}
+
+function requireAuth(user) {
+  if (!user) {
+    throw new AppError(401, 'Musisz się zalogować, aby wykonać tę akcję.');
+  }
+  return user;
+}
+
+function requireAdmin(user) {
+  const authUser = requireAuth(user);
+  if (!authUser.isAdmin) {
+    throw new AppError(403, 'Wymagane uprawnienia administratora.');
+  }
+  return authUser;
+}
+
+function serveStatic(req, res, pathname) {
+  let relPath = pathname === '/' ? '/index.html' : pathname;
+  try {
+    relPath = decodeURIComponent(relPath);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+
+  const candidate = path.resolve(PUBLIC_DIR, `.${relPath}`);
+  if (candidate !== PUBLIC_DIR && !candidate.startsWith(PUBLIC_DIR + path.sep)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return;
+  }
+
+  let filePath = candidate;
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    const ext = path.extname(relPath);
+    if (!ext) {
+      filePath = path.join(PUBLIC_DIR, 'index.html');
+    } else {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const mime = MIME_TYPES[ext] || 'application/octet-stream';
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+    ...SECURITY_HEADERS,
+  });
+  fs.createReadStream(filePath).pipe(res);
+}
+
+async function handleApi(req, res, url) {
+  const { pathname, searchParams } = url;
+  const method = req.method || 'GET';
+  const ip = getClientIp(req);
+  const isSecure = isHttpsRequest(req);
+  const cookies = parseCookies(req.headers.cookie);
+  const sessionToken = cookies[SESSION_COOKIE] || null;
+  const user = sessionToken ? getUserBySessionToken(sessionToken) : null;
+
+  // Lightweight rate limiting
+  if (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register')) {
+    checkRateLimit('auth', ip, 25, 15 * 60 * 1000);
+  } else if (
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    (pathname.startsWith('/api/builds') || pathname.startsWith('/api/comments'))
+  ) {
+    checkRateLimit('write', ip, 90, 5 * 60 * 1000);
+  }
+
+  // Health
+  if (method === 'GET' && pathname === '/api/health') {
+    checkDbHealth();
+    return sendJson(res, 200, { ok: true, uptime: Math.round(process.uptime()) });
+  }
+
+  // Auth
+  if (method === 'GET' && pathname === '/api/auth/me') {
+    return sendJson(res, 200, { user });
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/register') {
+    const body = await readJsonBody(req);
+    const { user: createdUser, token } = registerUser(body);
+    return sendJson(res, 201, { user: createdUser }, { 'Set-Cookie': makeSessionCookie(token, isSecure) });
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/login') {
+    const body = await readJsonBody(req);
+    const { user: loggedUser, token } = loginUser(body);
+    return sendJson(res, 200, { user: loggedUser }, { 'Set-Cookie': makeSessionCookie(token, isSecure) });
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    if (sessionToken) deleteSession(sessionToken);
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': makeClearSessionCookie(isSecure) });
+  }
+
+  // Build stats & personal builds
+  if (method === 'GET' && pathname === '/api/builds/stats') {
+    const stats = getChampionBuildStats(user?.id ?? null);
+    return sendJson(res, 200, { stats });
+  }
+
+  if (method === 'GET' && pathname === '/api/builds/mine') {
+    const authUser = requireAuth(user);
+    const result = listUserBuilds(authUser.id);
+    return sendJson(res, 200, result);
+  }
+
+  // Published builds list / create
+  if (method === 'GET' && pathname === '/api/builds') {
+    const builds = listPublishedBuilds({
+      championId: searchParams.get('championId') || '',
+      lane: searchParams.get('lane') || '',
+      trollLevel: searchParams.get('trollLevel') || '',
+      tag: searchParams.get('tag') || '',
+      search: searchParams.get('search') || '',
+      sort: searchParams.get('sort') || 'popular',
+      viewerUserId: user?.id ?? null,
+    });
+    return sendJson(res, 200, { builds });
+  }
+
+  if (method === 'POST' && pathname === '/api/builds') {
+    const authUser = requireAuth(user);
+    const body = await readJsonBody(req);
+    const build = createBuild(authUser.id, body);
+    return sendJson(res, 201, { build });
+  }
+
+  // Build single / update / delete / actions
+  const buildStatusMatch = pathname.match(/^\/api\/builds\/(\d+)\/status$/);
+  if (buildStatusMatch && method === 'PATCH') {
+    const authUser = requireAuth(user);
+    const body = await readJsonBody(req);
+    const build = updateBuildStatus(authUser.id, buildStatusMatch[1], body.status, Boolean(authUser.isAdmin));
+    return sendJson(res, 200, { build });
+  }
+
+  const buildVoteMatch = pathname.match(/^\/api\/builds\/(\d+)\/vote$/);
+  if (buildVoteMatch && method === 'POST') {
+    const authUser = requireAuth(user);
+    const result = toggleVote(authUser.id, buildVoteMatch[1]);
+    return sendJson(res, 200, result);
+  }
+
+  const buildBookmarkMatch = pathname.match(/^\/api\/builds\/(\d+)\/bookmark$/);
+  if (buildBookmarkMatch && method === 'POST') {
+    const authUser = requireAuth(user);
+    const result = toggleBookmark(authUser.id, buildBookmarkMatch[1]);
+    return sendJson(res, 200, result);
+  }
+
+  const buildMatchRoute = pathname.match(/^\/api\/builds\/(\d+)\/match$/);
+  if (buildMatchRoute && method === 'POST') {
+    const authUser = requireAuth(user);
+    const body = await readJsonBody(req);
+    const result = reportMatchResult(authUser.id, buildMatchRoute[1], body.result);
+    return sendJson(res, 200, result);
+  }
+
+  const buildCommentMatch = pathname.match(/^\/api\/builds\/(\d+)\/comments$/);
+  if (buildCommentMatch && method === 'POST') {
+    const authUser = requireAuth(user);
+    const body = await readJsonBody(req);
+    const comment = addComment(authUser.id, buildCommentMatch[1], body.body);
+    return sendJson(res, 201, { comment });
+  }
+
+  const buildIdMatch = pathname.match(/^\/api\/builds\/(\d+)$/);
+  if (buildIdMatch) {
+    const buildId = buildIdMatch[1];
+    if (method === 'GET') {
+      const build = getBuildById(buildId, user?.id ?? null, Boolean(user?.isAdmin));
+      return sendJson(res, 200, { build });
+    }
+    if (method === 'PUT') {
+      const authUser = requireAuth(user);
+      const body = await readJsonBody(req);
+      const build = updateBuild(authUser.id, buildId, body);
+      return sendJson(res, 200, { build });
+    }
+    if (method === 'DELETE') {
+      const authUser = requireAuth(user);
+      const result = deleteBuild(authUser.id, buildId, Boolean(authUser.isAdmin));
+      return sendJson(res, 200, result);
+    }
+  }
+
+  const commentDeleteMatch = pathname.match(/^\/api\/comments\/(\d+)$/);
+  if (commentDeleteMatch && method === 'DELETE') {
+    const authUser = requireAuth(user);
+    const result = deleteComment(authUser.id, commentDeleteMatch[1], Boolean(authUser.isAdmin));
+    return sendJson(res, 200, result);
+  }
+
+  // Admin panel API
+  if (pathname.startsWith('/api/admin/')) {
+    const adminUser = requireAdmin(user);
+
+    if (method === 'GET' && pathname === '/api/admin/overview') {
+      return sendJson(res, 200, { overview: getAdminOverview() });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/users') {
+      return sendJson(res, 200, { users: adminListUsers(searchParams.get('search') || '') });
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/users') {
+      const body = await readJsonBody(req);
+      const created = adminCreateUser(body);
+      return sendJson(res, 201, { user: created });
+    }
+
+    const userRoleMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/role$/);
+    if (userRoleMatch && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const updated = adminSetUserRole(adminUser.id, userRoleMatch[1], body.role);
+      return sendJson(res, 200, { user: updated });
+    }
+
+    const userBanMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/ban$/);
+    if (userBanMatch && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const updated = adminSetUserBan(adminUser.id, userBanMatch[1], body.isBanned, body.reason || '');
+      return sendJson(res, 200, { user: updated });
+    }
+
+    const userPassMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/password$/);
+    if (userPassMatch && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const result = adminResetUserPassword(userPassMatch[1], body.password);
+      return sendJson(res, 200, result);
+    }
+
+    const userDelMatch = pathname.match(/^\/api\/admin\/users\/(\d+)$/);
+    if (userDelMatch && method === 'DELETE') {
+      const result = adminDeleteUser(adminUser.id, userDelMatch[1]);
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/builds') {
+      const builds = adminListBuilds({
+        search: searchParams.get('search') || '',
+        status: searchParams.get('status') || '',
+      });
+      return sendJson(res, 200, { builds });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/comments') {
+      const comments = adminListComments(searchParams.get('search') || '');
+      return sendJson(res, 200, { comments });
+    }
+  }
+
+  throw new AppError(404, 'Nie znaleziono zasobu API.');
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    if (url.pathname.startsWith('/api/')) {
+      await handleApi(req, res, url);
+    } else if (req.method === 'GET' || req.method === 'HEAD') {
+      serveStatic(req, res, url.pathname);
+    } else {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed');
+    }
+  } catch (err) {
+    if (err instanceof AppError) {
+      sendJson(res, err.status, { error: err.message });
+    } else {
+      console.error('Server error:', err);
+      sendJson(res, 500, { error: 'Wewnętrzny błąd serwera.' });
+    }
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`TrollForge server running at http://${HOST}:${PORT}`);
+});
+
+let shuttingDown = false;
+function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Received ${signal}, shutting down gracefully...`);
+  const forceTimer = setTimeout(() => {
+    console.error('Forced exit after shutdown timeout.');
+    process.exit(1);
+  }, 5000);
+  forceTimer.unref();
+
+  server.close(() => {
+    closeDb();
+    clearTimeout(forceTimer);
+    process.exit(0);
+  });
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));

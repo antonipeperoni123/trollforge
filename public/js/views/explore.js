@@ -1,0 +1,180 @@
+import { api } from '../api.js';
+import { LANES, PRESET_TAGS } from '../ddragon.js';
+import { escapeHtml, state } from '../state.js';
+import { renderBuildCard } from '../components/buildCard.js';
+
+let exploreFilters = {
+  search: '',
+  lane: '',
+  trollLevel: '',
+  tag: '',
+  sort: 'popular',
+};
+
+export async function renderExploreView(container, ctx) {
+  let builds = [];
+  let loading = true;
+
+  async function fetchBuilds() {
+    loading = true;
+    try {
+      const res = await api.getBuilds(exploreFilters);
+      builds = res.builds || [];
+    } catch (err) {
+      console.error(err);
+      builds = [];
+    } finally {
+      loading = false;
+    }
+  }
+
+  function renderResultsOnly() {
+    const resEl = container.querySelector('#explore-results');
+    const countEl = container.querySelector('#explore-count');
+    if (!resEl) return;
+
+    if (loading) {
+      resEl.innerHTML = `<div class="loading-screen" style="min-height:220px;"><div class="spinner"></div></div>`;
+      if (countEl) countEl.textContent = '';
+      return;
+    }
+
+    if (countEl) {
+      countEl.textContent = `Znaleziono ${builds.length} opublikowanych buildów`;
+    }
+
+    if (!builds.length) {
+      resEl.innerHTML = `
+        <div class="empty-state">
+          <h3>Brak buildów pasujących do filtrów</h3>
+          <p>Spróbuj zmienić filtry albo sam opublikuj nowy troll build!</p>
+          <div class="toolbar-group" style="justify-content:center;">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-explore-reset">Wyczyść filtry</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-explore-new">+ Nowy Build</button>
+          </div>
+        </div>
+      `;
+      resEl.querySelector('#btn-explore-reset')?.addEventListener('click', async () => {
+        exploreFilters = { search: '', lane: '', trollLevel: '', tag: '', sort: 'popular' };
+        renderExploreView(container, ctx);
+      });
+      resEl.querySelector('#btn-explore-new')?.addEventListener('click', () => {
+        ctx.openCreateBuild(null);
+      });
+      return;
+    }
+
+    resEl.innerHTML = `
+      <div class="builds-grid">
+        ${builds
+          .map((b) =>
+            renderBuildCard(b, {
+              showOwnerActions: Boolean(state.user && b.authorId === state.user.id),
+              currentUserId: state.user?.id ?? null,
+            })
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  container.innerHTML = `
+    <section class="hero-card">
+      <div class="hero-inner">
+        <div>
+          <div class="hero-eyebrow">🔥 Społeczność TrollForge</div>
+          <h1 class="hero-title">Odkrywaj najdziksze buildy</h1>
+          <p class="hero-subtitle">
+            Przeglądaj buildy opublikowane przez innych graczy, filtruj po linii, tagach lub poziomie trolla i głosuj na największe perełki.
+          </p>
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-explore-hero-new">+ Opublikuj własny build</button>
+      </div>
+    </section>
+
+    <section class="toolbar" style="flex-direction:column; align-items:stretch; gap:12px;">
+      <div class="toolbar-group" style="justify-content:space-between;">
+        <div class="toolbar-group" style="flex:1;">
+          <input id="exp-search" class="input search-input" type="search" placeholder="Szukaj po nazwie, postaci, autorze..." value="${escapeHtml(exploreFilters.search)}" />
+          <select id="exp-lane" class="select">
+            <option value="">Wszystkie linie</option>
+            ${LANES.map((l) => `<option value="${l}" ${exploreFilters.lane === l ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
+          <select id="exp-troll" class="select">
+            <option value="">Dowolny poziom trolla</option>
+            <option value="1" ${exploreFilters.trollLevel === '1' ? 'selected' : ''}>1 — Off-Meta</option>
+            <option value="2" ${exploreFilters.trollLevel === '2' ? 'selected' : ''}>2 — Lekki Troll</option>
+            <option value="3" ${exploreFilters.trollLevel === '3' ? 'selected' : ''}>3 — Certyfikowany Troll</option>
+            <option value="4" ${exploreFilters.trollLevel === '4' ? 'selected' : ''}>4 — Report x9</option>
+            <option value="5" ${exploreFilters.trollLevel === '5' ? 'selected' : ''}>5 — Permaban Ryzyko</option>
+          </select>
+        </div>
+        <select id="exp-sort" class="select">
+          <option value="popular" ${exploreFilters.sort === 'popular' ? 'selected' : ''}>Najpopularniejsze</option>
+          <option value="newest" ${exploreFilters.sort === 'newest' ? 'selected' : ''}>Najnowsze</option>
+          <option value="troll" ${exploreFilters.sort === 'troll' ? 'selected' : ''}>Największy Troll</option>
+        </select>
+      </div>
+      <div class="toolbar-group" id="exp-tags">
+        <button type="button" class="pill-btn ${exploreFilters.tag === '' ? 'active' : ''}" data-exp-tag="">Wszystkie tagi</button>
+        ${PRESET_TAGS.map(
+          (tag) => `
+            <button type="button" class="pill-btn ${exploreFilters.tag === tag ? 'troll-active' : ''}" data-exp-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>
+          `
+        ).join('')}
+      </div>
+    </section>
+
+    <div id="explore-count" style="font-size:13px; color: var(--text-muted); margin-bottom: 12px;"></div>
+    <div id="explore-results"></div>
+  `;
+
+  container.querySelector('#btn-explore-hero-new')?.addEventListener('click', () => {
+    ctx.openCreateBuild(null);
+  });
+
+  let debounceTimer = null;
+  container.querySelector('#exp-search')?.addEventListener('input', (e) => {
+    exploreFilters.search = e.target.value;
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(async () => {
+      await fetchBuilds();
+      renderResultsOnly();
+    }, 180);
+  });
+
+  container.querySelector('#exp-lane')?.addEventListener('change', async (e) => {
+    exploreFilters.lane = e.target.value;
+    await fetchBuilds();
+    renderResultsOnly();
+  });
+
+  container.querySelector('#exp-troll')?.addEventListener('change', async (e) => {
+    exploreFilters.trollLevel = e.target.value;
+    await fetchBuilds();
+    renderResultsOnly();
+  });
+
+  container.querySelector('#exp-sort')?.addEventListener('change', async (e) => {
+    exploreFilters.sort = e.target.value;
+    await fetchBuilds();
+    renderResultsOnly();
+  });
+
+  container.querySelectorAll('[data-exp-tag]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      exploreFilters.tag = btn.dataset.expTag;
+      container.querySelectorAll('[data-exp-tag]').forEach((b) => {
+        const val = b.dataset.expTag;
+        b.classList.toggle('active', val === '' && exploreFilters.tag === '');
+        b.classList.toggle('troll-active', val !== '' && exploreFilters.tag === val);
+      });
+      await fetchBuilds();
+      renderResultsOnly();
+    });
+  });
+
+  renderResultsOnly();
+  await fetchBuilds();
+  renderResultsOnly();
+}
