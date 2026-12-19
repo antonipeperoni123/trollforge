@@ -47,6 +47,7 @@ import {
   recordAuditLog,
   adminListAuditLogs,
   createBackupSnapshot,
+  listSitemapBuilds,
 } from './db.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -770,6 +771,56 @@ function escapeHtmlAttr(str) {
     .replace(/'/g, '&#39;');
 }
 
+function getPublicOrigin(req) {
+  if (process.env.SITE_URL && String(process.env.SITE_URL).trim()) {
+    return String(process.env.SITE_URL).trim().replace(/\/+$/, '');
+  }
+  const host = String(req.headers.host || 'trollforge.app').trim();
+  const proto = isHttpsRequest(req) ? 'https' : 'http';
+  return `${proto}://${host}`;
+}
+
+function serveRobotsTxt(req, res) {
+  const origin = getPublicOrigin(req);
+  const body = `User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: ${origin}/sitemap.xml\n`;
+  res.writeHead(200, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'public, max-age=3600',
+    ...SECURITY_HEADERS,
+  });
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
+function serveSitemapXml(req, res) {
+  const origin = getPublicOrigin(req);
+  const builds = listSitemapBuilds();
+  const today = new Date().toISOString().slice(0, 10);
+  const homeLastmod =
+    builds.length && /^\d{4}-\d{2}-\d{2}$/.test(builds[0].lastmod)
+      ? builds[0].lastmod
+      : today;
+
+  const urls = [
+    `  <url>\n    <loc>${escapeHtmlAttr(origin)}/</loc>\n    <lastmod>${homeLastmod}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>`,
+    ...builds.map((b) => {
+      const modTag = /^\d{4}-\d{2}-\d{2}$/.test(b.lastmod)
+        ? `\n    <lastmod>${b.lastmod}</lastmod>`
+        : '';
+      return `  <url>\n    <loc>${escapeHtmlAttr(origin)}/b/${b.id}</loc>${modTag}\n    <changefreq>weekly</changefreq>\n    <priority>0.7</priority>\n  </url>`;
+    }),
+  ];
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`;
+  res.writeHead(200, {
+    'Content-Type': 'application/xml; charset=utf-8',
+    'Content-Length': Buffer.byteLength(xml),
+    'Cache-Control': 'public, max-age=300',
+    ...SECURITY_HEADERS,
+  });
+  res.end(req.method === 'HEAD' ? undefined : xml);
+}
+
 function serveOpenGraphBuild(req, res, buildId) {
   const id = Number(buildId);
   let build = null;
@@ -785,6 +836,8 @@ function serveOpenGraphBuild(req, res, buildId) {
     return;
   }
 
+  const origin = getPublicOrigin(req);
+  const canonicalUrl = `${origin}/b/${build.id}`;
   const champLabel = formatChampDisplayName(build.championId);
   const totalGames = Number(build.winCount || 0) + Number(build.lossCount || 0);
   const wrPart =
@@ -800,14 +853,45 @@ function serveOpenGraphBuild(req, res, buildId) {
   const ogImage = `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${encodeURIComponent(build.championId)}_0.jpg`;
   const targetHash = `/#/build/${build.id}`;
 
+  const jsonLd = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Article',
+    headline: ogTitle,
+    description: ogDesc,
+    inLanguage: 'pl',
+    url: canonicalUrl,
+    image: ogImage,
+    datePublished: build.createdAt ? `${build.createdAt.replace(' ', 'T')}Z` : undefined,
+    dateModified: build.updatedAt ? `${build.updatedAt.replace(' ', 'T')}Z` : undefined,
+    author: {
+      '@type': 'Person',
+      name: `${build.authorName}${build.authorTag}`,
+    },
+    publisher: {
+      '@type': 'Organization',
+      name: 'TrollForge',
+      url: origin,
+    },
+  }).replace(/</g, '\\u003c');
+
+  const tagsLine = (build.tags || []).length
+    ? `<p style="color:#f0abfc;font-size:14px;">Tagi: ${build.tags.map((t) => `#${escapeHtmlAttr(t)}`).join(' ')}</p>`
+    : '';
+
   const html = `<!DOCTYPE html>
 <html lang="pl">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtmlAttr(ogTitle)}</title>
+  <meta name="description" content="${escapeHtmlAttr(ogDesc)}" />
+  <link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <meta name="theme-color" content="#D946EF" />
-  <meta property="og:type" content="website" />
+  <meta property="og:type" content="article" />
+  <meta property="og:locale" content="pl_PL" />
   <meta property="og:site_name" content="TrollForge" />
+  <meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />
   <meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />
   <meta property="og:description" content="${escapeHtmlAttr(ogDesc)}" />
   <meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />
@@ -815,10 +899,19 @@ function serveOpenGraphBuild(req, res, buildId) {
   <meta name="twitter:title" content="${escapeHtmlAttr(ogTitle)}" />
   <meta name="twitter:description" content="${escapeHtmlAttr(ogDesc)}" />
   <meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />
-  <meta http-equiv="refresh" content="0;url=${targetHash}" />
+  <script type="application/ld+json">${jsonLd}</script>
 </head>
-<body style="background:#070b13;color:#f0e6d2;font-family:system-ui,sans-serif;padding:40px;text-align:center;">
-  <p>Przekierowanie do builda <a href="${targetHash}" style="color:#d946ef;">${escapeHtmlAttr(build.title)}</a>...</p>
+<body style="background:#070b13;color:#f0e6d2;font-family:system-ui,sans-serif;padding:40px 20px;max-width:760px;margin:0 auto;line-height:1.6;">
+  <main>
+    <p style="color:#0ac8b9;font-weight:700;font-size:13px;letter-spacing:0.08em;text-transform:uppercase;">TrollForge — League of Legends Troll Build</p>
+    <h1 style="margin:8px 0 10px;font-size:28px;">${escapeHtmlAttr(build.title)}</h1>
+    <p style="color:#cbd5e1;margin:0 0 14px;">
+      Bohater: <strong>${escapeHtmlAttr(champLabel)}</strong> • Linia: <strong>${escapeHtmlAttr(build.lane)}</strong> • Poziom trolla: <strong>${build.trollLevel}/5</strong>${build.patchVersion ? ` • Patch ${escapeHtmlAttr(build.patchVersion)}` : ''} • Autor: <strong>${escapeHtmlAttr(build.authorName)}${escapeHtmlAttr(build.authorTag)}</strong>${escapeHtmlAttr(wrPart)}
+    </p>
+    ${build.guide ? `<article style="background:#0d1422;border:1px solid rgba(200,170,110,0.25);border-radius:10px;padding:16px;color:#e2e8f0;white-space:pre-wrap;">${escapeHtmlAttr(build.guide)}</article>` : ''}
+    ${tagsLine}
+    <p style="margin-top:20px;"><a href="${targetHash}" style="color:#d946ef;font-weight:700;">Otwórz pełny build z przedmiotami, runami i eksportem do klienta LoL-a →</a></p>
+  </main>
   <script>location.replace(${JSON.stringify(targetHash)});</script>
 </body>
 </html>`;
@@ -838,6 +931,10 @@ const server = http.createServer(async (req, res) => {
     const ogMatch = url.pathname.match(/^\/b\/(\d+)\/?$/);
     if (url.pathname.startsWith('/api/')) {
       await handleApi(req, res, url);
+    } else if (url.pathname === '/robots.txt' && (req.method === 'GET' || req.method === 'HEAD')) {
+      serveRobotsTxt(req, res);
+    } else if (url.pathname === '/sitemap.xml' && (req.method === 'GET' || req.method === 'HEAD')) {
+      serveSitemapXml(req, res);
     } else if (ogMatch && (req.method === 'GET' || req.method === 'HEAD')) {
       serveOpenGraphBuild(req, res, ogMatch[1]);
     } else if (req.method === 'GET' || req.method === 'HEAD') {

@@ -2334,6 +2334,23 @@ function seedDemoReactionsIfEmpty() {
   });
 }
 
+export function listSitemapBuilds() {
+  return db
+    .prepare(
+      `SELECT b.id, b.updated_at, b.created_at
+       FROM builds b
+       JOIN users u ON u.id = b.author_id
+       WHERE b.status = 'published' AND u.is_banned = 0
+       ORDER BY b.updated_at DESC, b.id DESC
+       LIMIT 5000`
+    )
+    .all()
+    .map((r) => ({
+      id: Number(r.id),
+      lastmod: String(r.updated_at || r.created_at || '').slice(0, 10),
+    }));
+}
+
 export function checkDbHealth() {
   const row = db.prepare(`SELECT 1 AS ok`).get();
   return Boolean(row && row.ok === 1);

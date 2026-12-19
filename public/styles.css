@@ -2594,3 +2594,20 @@ img {
   color: #e9d5ff;
   border: 1px solid rgba(168, 85, 247, 0.4);
 }
+
+/* SEO initial loading copy */
+.loading-seo-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(20px, 3vw, 28px);
+  color: var(--gold-bright);
+  text-align: center;
+}
+
+.loading-seo-copy {
+  margin: 0;
+  max-width: 560px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--text-muted);
+}
