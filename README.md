@@ -10,6 +10,8 @@ Polska aplikacja webowa (zero zależności npm, Node.js 24 + `node:sqlite`) do z
 - **Suma statystyk z 6 przedmiotów** na żywo w kreatorze, na stronie buildu i w ruletce
 - **Karta buildu PNG na Discorda** generowana w przeglądarce (`1200×630`)
 - **Społecznościowy Winrate** (`Wygrałem / Przegrałem`) zapisywany w SQLite
+- **Publiczne profile graczy** (`#/user/:nick`) z rangami, **Ranking / Hall of Shame** (`#/leaderboard`), **Porównywarka Build vs Build** (`#/compare`) i **Remixowanie** buildów
+- **Pełne runy (6 run + 3 odłamki)**, **itemy startowe i sytuacyjne**, **tabela skilli 1–18**, **Hextech dymki (tooltips)**, **blokada duplikatów itemów i maks. 1 pary butów** oraz **linki `/b/:id` z podglądem Open Graph na Discorda**
 - System kont (`Nick#Tag`), głosowanie, ulubione, komentarze i **Panel Admina** (`#/admin`)
 
 ## Uruchomienie lokalne

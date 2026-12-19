@@ -80,6 +80,7 @@ export function renderChampionsView(container) {
         >
           Tylko z buildami
         </button>
+        <button id="champ-clear-filters" type="button" class="btn btn-ghost btn-xs">✕ Wyczyść</button>
       </div>
       <div class="toolbar-group" id="champ-role-filters">
         ${ROLE_OPTIONS.map(
@@ -173,6 +174,11 @@ export function renderChampionsView(container) {
     filterState.onlyWithBuilds = !filterState.onlyWithBuilds;
     e.currentTarget.classList.toggle('troll-active', filterState.onlyWithBuilds);
     updateGrid();
+  });
+
+  container.querySelector('#champ-clear-filters')?.addEventListener('click', () => {
+    filterState = { search: '', role: 'ALL', onlyWithBuilds: false };
+    renderChampionsView(container);
   });
 
   container.querySelectorAll('[data-role]').forEach((btn) => {

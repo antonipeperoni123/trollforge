@@ -80,4 +80,7 @@ export const api = {
   },
   adminGetComments: (search = '') =>
     request(`/api/admin/comments${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+
+  getUserProfile: (username) => request(`/api/users/${encodeURIComponent(username)}`),
+  getLeaderboard: () => request('/api/leaderboard'),
 };

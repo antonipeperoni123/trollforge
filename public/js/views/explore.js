@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { LANES, PRESET_TAGS } from '../ddragon.js';
+import { LANES, PRESET_TAGS, getChampion, getItem } from '../ddragon.js';
 import { escapeHtml, state } from '../state.js';
 import { renderBuildCard } from '../components/buildCard.js';
 
@@ -18,8 +18,22 @@ export async function renderExploreView(container, ctx) {
   async function fetchBuilds() {
     loading = true;
     try {
-      const res = await api.getBuilds(exploreFilters);
-      builds = res.builds || [];
+      const q = exploreFilters.search.trim().toLowerCase();
+      const apiParams = { ...exploreFilters, search: '' };
+      const res = await api.getBuilds(apiParams);
+      let list = res.builds || [];
+      if (q) {
+        list = list.filter((b) => {
+          const champ = getChampion(b.championId);
+          const itemNames = (b.items || [])
+            .filter(Boolean)
+            .map((id) => getItem(id)?.name || '')
+            .join(' ');
+          const hay = `${b.title} ${b.championId} ${champ?.name || ''} ${champ?.title || ''} ${b.authorName} ${b.authorTag} ${b.guide} ${(b.tags || []).join(' ')} ${itemNames}`.toLowerCase();
+          return hay.includes(q);
+        });
+      }
+      builds = list;
     } catch (err) {
       console.error(err);
       builds = [];
@@ -88,14 +102,18 @@ export async function renderExploreView(container, ctx) {
             Przeglądaj buildy opublikowane przez innych graczy, filtruj po linii, tagach lub poziomie trolla i głosuj na największe perełki.
           </p>
         </div>
-        <button type="button" class="btn btn-primary" id="btn-explore-hero-new">+ Opublikuj własny build</button>
+        <div class="toolbar-group">
+          <a href="#/compare" class="btn btn-gold">⚖ Porównaj buildy</a>
+          <button type="button" class="btn btn-primary" id="btn-explore-hero-new">+ Opublikuj własny build</button>
+        </div>
       </div>
     </section>
 
     <section class="toolbar" style="flex-direction:column; align-items:stretch; gap:12px;">
       <div class="toolbar-group" style="justify-content:space-between;">
         <div class="toolbar-group" style="flex:1;">
-          <input id="exp-search" class="input search-input" type="search" placeholder="Szukaj po nazwie, postaci, autorze..." value="${escapeHtml(exploreFilters.search)}" />
+          <input id="exp-search" class="input search-input" type="search" placeholder="Szukaj po nazwie, postaci, itemie, autorze..." value="${escapeHtml(exploreFilters.search)}" />
+          <button type="button" class="btn btn-ghost btn-xs" id="btn-exp-clear-top" title="Wyczyść filtry">✕ Wyczyść</button>
           <select id="exp-lane" class="select">
             <option value="">Wszystkie linie</option>
             ${LANES.map((l) => `<option value="${l}" ${exploreFilters.lane === l ? 'selected' : ''}>${l}</option>`).join('')}
@@ -131,6 +149,11 @@ export async function renderExploreView(container, ctx) {
 
   container.querySelector('#btn-explore-hero-new')?.addEventListener('click', () => {
     ctx.openCreateBuild(null);
+  });
+
+  container.querySelector('#btn-exp-clear-top')?.addEventListener('click', () => {
+    exploreFilters = { search: '', lane: '', trollLevel: '', tag: '', sort: 'popular' };
+    renderExploreView(container, ctx);
   });
 
   let debounceTimer = null;

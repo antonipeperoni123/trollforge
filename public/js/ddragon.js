@@ -1,4 +1,4 @@
-const CACHE_PREFIX = 'trollforge_ddragon_v3_';
+const CACHE_PREFIX = 'trollforge_ddragon_v4_';
 const DEFAULT_VERSION_FALLBACK = '14.24.1';
 
 const ROLE_LABELS_PL = {
@@ -73,9 +73,15 @@ function classifyItem(item) {
   const isBoot = tags.includes('Boots');
   const hasInto = Array.isArray(item.into) && item.into.length > 0;
   const isCompleted = (!hasInto && totalGold >= 1500) || (isBoot && totalGold >= 900);
+  const isStarter =
+    !isBoot &&
+    totalGold > 0 &&
+    totalGold <= 500 &&
+    (tags.includes('Lane') || tags.includes('Jungle') || totalGold === 400 || totalGold === 450 || totalGold === 350);
   return {
     isBoot,
     isCompleted,
+    isStarter,
     isAP: tags.includes('SpellDamage'),
     isAD: tags.includes('Damage'),
     isCrit: tags.includes('CriticalStrike'),
@@ -225,28 +231,41 @@ function normalizeData(version, champJson, itemJson, runesJson, spellJson, isOff
     return a.name.localeCompare(b.name, 'pl');
   });
 
-  const runeTrees = (Array.isArray(runesJson) ? runesJson : []).map((tree) => ({
-    id: Number(tree.id),
-    key: tree.key,
-    name: tree.name,
-    // NOTE: Rune icons on Data Dragon do NOT include the patch version segment.
-    iconUrl: `https://ddragon.leagueoflegends.com/cdn/img/${tree.icon}`,
-    keystones: (tree.slots?.[0]?.runes || []).map((k) => ({
-      id: Number(k.id),
-      key: k.key,
-      name: k.name,
-      shortDesc: stripHtml(k.shortDesc || ''),
-      iconUrl: `https://ddragon.leagueoflegends.com/cdn/img/${k.icon}`,
-      treeId: Number(tree.id),
-    })),
-  }));
+  const runeTrees = (Array.isArray(runesJson) ? runesJson : []).map((tree) => {
+    const slots = (tree.slots || []).map((slot, slotIndex) =>
+      (slot.runes || []).map((r) => ({
+        id: Number(r.id),
+        key: r.key,
+        name: r.name,
+        shortDesc: stripHtml(r.shortDesc || ''),
+        iconUrl: `https://ddragon.leagueoflegends.com/cdn/img/${r.icon}`,
+        treeId: Number(tree.id),
+        slotIndex,
+      }))
+    );
+    return {
+      id: Number(tree.id),
+      key: tree.key,
+      name: tree.name,
+      // NOTE: Rune icons on Data Dragon do NOT include the patch version segment.
+      iconUrl: `https://ddragon.leagueoflegends.com/cdn/img/${tree.icon}`,
+      keystones: slots[0] || [],
+      slots,
+    };
+  });
 
   const runeTreesById = {};
   const keystonesById = {};
+  const runesById = {};
   for (const tree of runeTrees) {
     runeTreesById[tree.id] = tree;
     for (const k of tree.keystones) {
       keystonesById[k.id] = k;
+    }
+    for (const row of tree.slots) {
+      for (const r of row) {
+        runesById[r.id] = r;
+      }
     }
   }
 
@@ -282,6 +301,7 @@ function normalizeData(version, champJson, itemJson, runesJson, spellJson, isOff
     runeTrees,
     runeTreesById,
     keystonesById,
+    runesById,
     spells,
     spellsById,
   };
@@ -568,6 +588,92 @@ export function getRuneTree(id) {
 export function getKeystone(id) {
   if (!cachedGameData || !id) return null;
   return cachedGameData.keystonesById[Number(id)] || null;
+}
+
+export function getRune(id) {
+  if (!cachedGameData || !id) return null;
+  return cachedGameData.runesById?.[Number(id)] || cachedGameData.keystonesById?.[Number(id)] || null;
+}
+
+export const STAT_SHARD_ROWS = [
+  [
+    { key: 'adaptive', label: '+9 Siła adapt.', icon: '⚔' },
+    { key: 'as', label: '+10% AS', icon: '⚡' },
+    { key: 'ah', label: '+8 AH', icon: '⏱' },
+  ],
+  [
+    { key: 'adaptive', label: '+9 Siła adapt.', icon: '⚔' },
+    { key: 'ms', label: '+2% MS', icon: '💨' },
+    { key: 'hp_scale', label: '+10–180 HP', icon: '📈' },
+  ],
+  [
+    { key: 'hp_flat', label: '+65 HP', icon: '❤' },
+    { key: 'tenacity', label: '+10% Nieust.', icon: '🛡' },
+    { key: 'hp_scale', label: '+10–180 HP', icon: '📈' },
+  ],
+];
+
+const SHARD_LOOKUP = {
+  adaptive: { key: 'adaptive', label: '+9 Siła adaptacyjna', icon: '⚔' },
+  as: { key: 'as', label: '+10% Prędkości ataku', icon: '⚡' },
+  ah: { key: 'ah', label: '+8 Przyspieszenia um.', icon: '⏱' },
+  ms: { key: 'ms', label: '+2% Prędkości ruchu', icon: '💨' },
+  hp_flat: { key: 'hp_flat', label: '+65 Zdrowia', icon: '❤' },
+  hp_scale: { key: 'hp_scale', label: '+10–180 Zdrowia (skal.)', icon: '📈' },
+  tenacity: { key: 'tenacity', label: '+10% Nieustępliwości', icon: '🛡' },
+};
+
+export function getShardInfo(key) {
+  return SHARD_LOOKUP[key] || null;
+}
+
+export function generateSkillLevels(skillOrder = 'Q > W > E') {
+  const parts = String(skillOrder || 'Q > W > E')
+    .split('>')
+    .map((s) => s.trim().toUpperCase())
+    .filter((s) => ['Q', 'W', 'E'].includes(s));
+  const [first, second, third] = parts.length === 3 ? parts : ['Q', 'W', 'E'];
+
+  const counts = { Q: 0, W: 0, E: 0, R: 0 };
+  const levels = [];
+  for (let lvl = 1; lvl <= 18; lvl++) {
+    if (lvl === 6 || lvl === 11 || lvl === 16) {
+      levels.push('R');
+      counts.R += 1;
+      continue;
+    }
+    if (lvl === 1) {
+      levels.push(first);
+      counts[first] += 1;
+      continue;
+    }
+    if (lvl === 2) {
+      levels.push(second);
+      counts[second] += 1;
+      continue;
+    }
+    if (lvl === 3) {
+      levels.push(third);
+      counts[third] += 1;
+      continue;
+    }
+    const maxAllowed = Math.min(5, Math.ceil(lvl / 2));
+    if (counts[first] < maxAllowed) {
+      levels.push(first);
+      counts[first] += 1;
+    } else if (counts[second] < maxAllowed) {
+      levels.push(second);
+      counts[second] += 1;
+    } else if (counts[third] < 5) {
+      levels.push(third);
+      counts[third] += 1;
+    } else {
+      const rem = [first, second, third].find((k) => counts[k] < 5) || first;
+      levels.push(rem);
+      counts[rem] += 1;
+    }
+  }
+  return levels;
 }
 
 export function getSpell(id) {

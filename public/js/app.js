@@ -11,6 +11,10 @@ import { renderMyBuildsView } from './views/myBuilds.js';
 import { renderBuildDetailView } from './views/buildDetail.js';
 import { renderAdminView } from './views/admin.js';
 import { renderRouletteView } from './views/roulette.js';
+import { renderUserProfileView } from './views/userProfile.js';
+import { renderLeaderboardView } from './views/leaderboard.js';
+import { renderCompareView } from './views/compare.js';
+import { initGlobalTooltips } from './components/tooltip.js';
 
 const mainEl = document.getElementById('app-main');
 const authWidgetEl = document.getElementById('auth-widget');
@@ -178,7 +182,13 @@ async function renderCurrentRoute() {
   } else if (name === 'explore') {
     await renderExploreView(mainEl, ctx);
   } else if (name === 'roulette') {
-    renderRouletteView(mainEl, ctx);
+    await renderRouletteView(mainEl, ctx);
+  } else if (name === 'leaderboard') {
+    await renderLeaderboardView(mainEl);
+  } else if (name === 'compare') {
+    await renderCompareView(mainEl, param);
+  } else if (name === 'user') {
+    await renderUserProfileView(mainEl, param);
   } else if (name === 'my-builds') {
     await renderMyBuildsView(mainEl, ctx);
   } else if (name === 'build') {
@@ -274,6 +284,7 @@ window.addEventListener('hashchange', () => {
 });
 
 async function bootstrap() {
+  initGlobalTooltips();
   const [gd, meRes] = await Promise.all([
     loadGameData(false),
     api.getMe().catch(() => ({ user: null })),

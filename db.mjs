@@ -109,6 +109,25 @@ db.exec(`
   if (!cols.has('ban_reason')) {
     db.exec(`ALTER TABLE users ADD COLUMN ban_reason TEXT NOT NULL DEFAULT ''`);
   }
+
+  const buildCols = new Set(
+    db
+      .prepare(`PRAGMA table_info(builds)`)
+      .all()
+      .map((c) => c.name)
+  );
+  if (!buildCols.has('starter_items_json')) {
+    db.exec(`ALTER TABLE builds ADD COLUMN starter_items_json TEXT NOT NULL DEFAULT '[]'`);
+  }
+  if (!buildCols.has('situational_items_json')) {
+    db.exec(`ALTER TABLE builds ADD COLUMN situational_items_json TEXT NOT NULL DEFAULT '[]'`);
+  }
+  if (!buildCols.has('runes_json')) {
+    db.exec(`ALTER TABLE builds ADD COLUMN runes_json TEXT NOT NULL DEFAULT '{}'`);
+  }
+  if (!buildCols.has('skill_levels_json')) {
+    db.exec(`ALTER TABLE builds ADD COLUMN skill_levels_json TEXT NOT NULL DEFAULT '[]'`);
+  }
 }
 
 export class AppError extends Error {
@@ -312,6 +331,18 @@ function safeParseJsonArray(str) {
   }
 }
 
+function safeParseJsonObject(str) {
+  try {
+    const parsed = JSON.parse(str);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const VALID_SHARDS = new Set(['adaptive', 'as', 'ah', 'ms', 'hp_scale', 'hp_flat', 'tenacity']);
+const VALID_SKILLS = new Set(['Q', 'W', 'E', 'R']);
+
 function formatBuildRow(row) {
   if (!row) return null;
   const rawItems = safeParseJsonArray(row.items_json);
@@ -319,6 +350,35 @@ function formatBuildRow(row) {
     const val = rawItems[i];
     return val === null || val === undefined || val === '' ? null : String(val);
   });
+
+  const starterItems = safeParseJsonArray(row.starter_items_json)
+    .filter((v) => v !== null && v !== undefined && v !== '')
+    .map(String)
+    .slice(0, 2);
+
+  const situationalItems = safeParseJsonArray(row.situational_items_json)
+    .filter((v) => v !== null && v !== undefined && v !== '')
+    .map(String)
+    .slice(0, 4);
+
+  const rawRunes = safeParseJsonObject(row.runes_json);
+  const runes = {
+    primaryPerks: Array.isArray(rawRunes.primaryPerks)
+      ? rawRunes.primaryPerks.map(Number).filter(Number.isFinite).slice(0, 3)
+      : [],
+    secondaryPerks: Array.isArray(rawRunes.secondaryPerks)
+      ? rawRunes.secondaryPerks.map(Number).filter(Number.isFinite).slice(0, 2)
+      : [],
+    shards: Array.isArray(rawRunes.shards)
+      ? rawRunes.shards.map(String).filter((s) => VALID_SHARDS.has(s)).slice(0, 3)
+      : [],
+  };
+
+  const rawLevels = safeParseJsonArray(row.skill_levels_json);
+  const skillLevels =
+    rawLevels.length === 18 && rawLevels.every((s) => VALID_SKILLS.has(String(s).toUpperCase()))
+      ? rawLevels.map((s) => String(s).toUpperCase())
+      : [];
 
   return {
     id: Number(row.id),
@@ -330,12 +390,16 @@ function formatBuildRow(row) {
     lane: row.lane,
     trollLevel: Number(row.troll_level),
     items,
+    starterItems,
+    situationalItems,
     primaryRuneTree: row.primary_rune_tree !== null ? Number(row.primary_rune_tree) : null,
     keystoneId: row.keystone_id !== null ? Number(row.keystone_id) : null,
     secondaryRuneTree: row.secondary_rune_tree !== null ? Number(row.secondary_rune_tree) : null,
+    runes,
     spell1Id: row.spell1_id || null,
     spell2Id: row.spell2_id || null,
     skillOrder: row.skill_order || 'Q > W > E',
+    skillLevels,
     tags: safeParseJsonArray(row.tags_json).map(String).slice(0, 5),
     guide: row.guide || '',
     status: row.status,
@@ -383,6 +447,53 @@ function normalizeBuildPayload(payload) {
     return /^\d{1,6}$/.test(str) ? str : null;
   });
 
+  const seenItems = new Set();
+  for (const itemId of items) {
+    if (!itemId) continue;
+    if (seenItems.has(itemId)) {
+      throw new AppError(400, 'Nie możesz dodać tego samego przedmiotu wielokrotnie w głównym buildzie.');
+    }
+    seenItems.add(itemId);
+  }
+
+  const normalizeUniqueList = (arr, max) => {
+    const out = [];
+    const seen = new Set();
+    if (Array.isArray(arr)) {
+      for (const val of arr) {
+        if (val === null || val === undefined || val === '') continue;
+        const str = String(val).trim();
+        if (!/^\d{1,6}$/.test(str) || seen.has(str)) continue;
+        seen.add(str);
+        out.push(str);
+        if (out.length >= max) break;
+      }
+    }
+    return out;
+  };
+
+  const starterItems = normalizeUniqueList(payload.starterItems, 2);
+  const situationalItems = normalizeUniqueList(payload.situationalItems, 4);
+
+  const rawRunes = payload.runes && typeof payload.runes === 'object' ? payload.runes : {};
+  const runes = {
+    primaryPerks: Array.isArray(rawRunes.primaryPerks)
+      ? [...new Set(rawRunes.primaryPerks.map(Number).filter(Number.isFinite))].slice(0, 3)
+      : [],
+    secondaryPerks: Array.isArray(rawRunes.secondaryPerks)
+      ? [...new Set(rawRunes.secondaryPerks.map(Number).filter(Number.isFinite))].slice(0, 2)
+      : [],
+    shards: Array.isArray(rawRunes.shards)
+      ? rawRunes.shards.map(String).filter((s) => VALID_SHARDS.has(s)).slice(0, 3)
+      : [],
+  };
+
+  const rawLevels = Array.isArray(payload.skillLevels) ? payload.skillLevels : [];
+  const skillLevels =
+    rawLevels.length === 18 && rawLevels.every((s) => VALID_SKILLS.has(String(s).toUpperCase()))
+      ? rawLevels.map((s) => String(s).toUpperCase())
+      : [];
+
   const primaryRuneTree =
     payload.primaryRuneTree !== null && payload.primaryRuneTree !== undefined && payload.primaryRuneTree !== ''
       ? Number(payload.primaryRuneTree)
@@ -420,12 +531,16 @@ function normalizeBuildPayload(payload) {
     lane,
     trollLevel,
     items,
+    starterItems,
+    situationalItems,
     primaryRuneTree: Number.isFinite(primaryRuneTree) ? primaryRuneTree : null,
     keystoneId: Number.isFinite(keystoneId) ? keystoneId : null,
     secondaryRuneTree: Number.isFinite(secondaryRuneTree) ? secondaryRuneTree : null,
+    runes,
     spell1Id,
     spell2Id,
     skillOrder,
+    skillLevels,
     tags,
     guide,
     status,
@@ -611,9 +726,10 @@ export function createBuild(userId, payload) {
     .prepare(
       `INSERT INTO builds (
         author_id, champion_id, title, lane, troll_level, items_json,
-        primary_rune_tree, keystone_id, secondary_rune_tree,
-        spell1_id, spell2_id, skill_order, tags_json, guide, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        starter_items_json, situational_items_json,
+        primary_rune_tree, keystone_id, secondary_rune_tree, runes_json,
+        spell1_id, spell2_id, skill_order, skill_levels_json, tags_json, guide, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       Number(userId),
@@ -622,12 +738,16 @@ export function createBuild(userId, payload) {
       data.lane,
       data.trollLevel,
       JSON.stringify(data.items),
+      JSON.stringify(data.starterItems),
+      JSON.stringify(data.situationalItems),
       data.primaryRuneTree,
       data.keystoneId,
       data.secondaryRuneTree,
+      JSON.stringify(data.runes),
       data.spell1Id,
       data.spell2Id,
       data.skillOrder,
+      JSON.stringify(data.skillLevels),
       JSON.stringify(data.tags),
       data.guide,
       data.status
@@ -648,8 +768,9 @@ export function updateBuild(userId, buildId, payload) {
   db.prepare(
     `UPDATE builds SET
       champion_id = ?, title = ?, lane = ?, troll_level = ?, items_json = ?,
-      primary_rune_tree = ?, keystone_id = ?, secondary_rune_tree = ?,
-      spell1_id = ?, spell2_id = ?, skill_order = ?, tags_json = ?, guide = ?,
+      starter_items_json = ?, situational_items_json = ?,
+      primary_rune_tree = ?, keystone_id = ?, secondary_rune_tree = ?, runes_json = ?,
+      spell1_id = ?, spell2_id = ?, skill_order = ?, skill_levels_json = ?, tags_json = ?, guide = ?,
       status = ?, updated_at = datetime('now')
      WHERE id = ?`
   ).run(
@@ -658,12 +779,16 @@ export function updateBuild(userId, buildId, payload) {
     data.lane,
     data.trollLevel,
     JSON.stringify(data.items),
+    JSON.stringify(data.starterItems),
+    JSON.stringify(data.situationalItems),
     data.primaryRuneTree,
     data.keystoneId,
     data.secondaryRuneTree,
+    JSON.stringify(data.runes),
     data.spell1Id,
     data.spell2Id,
     data.skillOrder,
+    JSON.stringify(data.skillLevels),
     JSON.stringify(data.tags),
     data.guide,
     data.status,
@@ -1298,6 +1423,175 @@ function seedDemoMatchReportsIfEmpty() {
       insert.run(demoUserIds[j], Number(b.id), pat[j]);
     }
   }
+}
+
+export function computeTrollRank(publishedCount, totalVotes, isAdmin = false) {
+  if (isAdmin) return { title: 'Strażnik Chaosu', color: '#d946ef' };
+  const score = Number(publishedCount || 0) * 2 + Number(totalVotes || 0);
+  if (score >= 15) return { title: 'Arcymistrz Trollingu', color: '#facc15' };
+  if (score >= 8) return { title: 'Certyfikowany Troll', color: '#f97316' };
+  if (score >= 4) return { title: 'Inżynier 0/10', color: '#c084fc' };
+  if (score >= 1) return { title: 'Uczeń Chaosu', color: '#0ac8b9' };
+  return { title: 'Nowicjusz Mety', color: '#94a3b8' };
+}
+
+export function getPublicUserProfile(identifier, viewerUserId = null) {
+  const raw = String(identifier || '').trim();
+  if (!raw) throw new AppError(400, 'Nieprawidłowy nick.');
+
+  let row = null;
+  if (raw.includes('#')) {
+    row = db
+      .prepare(
+        `SELECT id, username, riot_tag, role, is_banned, created_at
+         FROM users WHERE LOWER(username || riot_tag) = ?`
+      )
+      .get(raw.replace(/\s*#\s*/g, '#').toLowerCase());
+  }
+  if (!row) {
+    row = db
+      .prepare(
+        `SELECT id, username, riot_tag, role, is_banned, created_at
+         FROM users WHERE username_lower = ?`
+      )
+      .get(raw.toLowerCase());
+  }
+  if (!row || row.is_banned) {
+    throw new AppError(404, 'Nie znaleziono profilu użytkownika.');
+  }
+
+  const uid = Number(row.id);
+  const viewerId = viewerUserId ? Number(viewerUserId) : null;
+  const buildRows = db
+    .prepare(
+      `${BASE_BUILD_SELECT}
+       WHERE b.author_id = :uid AND b.status = 'published'
+       ORDER BY vote_count DESC, b.created_at DESC, b.id DESC`
+    )
+    .all({ viewerId, uid });
+  const builds = buildRows.map(formatBuildRow);
+
+  const publishedCount = builds.length;
+  const totalVotes = builds.reduce((sum, b) => sum + b.voteCount, 0);
+  const totalWins = builds.reduce((sum, b) => sum + b.winCount, 0);
+  const totalLosses = builds.reduce((sum, b) => sum + b.lossCount, 0);
+  const totalGames = totalWins + totalLosses;
+  const avgTrollLevel = publishedCount
+    ? Number((builds.reduce((sum, b) => sum + b.trollLevel, 0) / publishedCount).toFixed(1))
+    : 0;
+  const isAdmin = row.role === 'admin';
+
+  return {
+    user: {
+      id: uid,
+      username: row.username,
+      riotTag: row.riot_tag,
+      isAdmin,
+      createdAt: row.created_at,
+      rank: computeTrollRank(publishedCount, totalVotes, isAdmin),
+    },
+    stats: {
+      publishedCount,
+      totalVotes,
+      totalWins,
+      totalLosses,
+      totalGames,
+      winrate: totalGames > 0 ? Math.round((totalWins / totalGames) * 100) : null,
+      avgTrollLevel,
+    },
+    builds,
+  };
+}
+
+export function getLeaderboard(viewerUserId = null) {
+  const viewerId = viewerUserId ? Number(viewerUserId) : null;
+
+  const topBuildRows = db
+    .prepare(
+      `${BASE_BUILD_SELECT}
+       WHERE b.status = 'published'
+       ORDER BY vote_count DESC, b.updated_at DESC, b.id DESC
+       LIMIT 10`
+    )
+    .all({ viewerId });
+  const topBuilds = topBuildRows.map(formatBuildRow);
+
+  const shameRows = db
+    .prepare(
+      `${BASE_BUILD_SELECT}
+       WHERE b.status = 'published'
+         AND (
+           (SELECT COUNT(*) FROM match_reports mr WHERE mr.build_id = b.id AND mr.result IN ('win','loss')) >= 2
+         )
+       ORDER BY
+         CAST((SELECT COUNT(*) FROM match_reports mr WHERE mr.build_id = b.id AND mr.result = 'win') AS REAL) /
+         (SELECT COUNT(*) FROM match_reports mr WHERE mr.build_id = b.id AND mr.result IN ('win','loss')) ASC,
+         loss_count DESC,
+         b.id DESC
+       LIMIT 6`
+    )
+    .all({ viewerId });
+  const hallOfShame = shameRows.map(formatBuildRow);
+
+  const creatorRows = db
+    .prepare(
+      `SELECT
+        u.id, u.username, u.riot_tag, u.role, u.created_at,
+        COUNT(DISTINCT b.id) AS build_count,
+        (SELECT COUNT(*) FROM votes v JOIN builds b2 ON b2.id = v.build_id WHERE b2.author_id = u.id AND b2.status = 'published') AS total_votes,
+        (SELECT COUNT(*) FROM match_reports mr JOIN builds b3 ON b3.id = mr.build_id WHERE b3.author_id = u.id AND b3.status = 'published' AND mr.result = 'win') AS win_count,
+        (SELECT COUNT(*) FROM match_reports mr JOIN builds b4 ON b4.id = mr.build_id WHERE b4.author_id = u.id AND b4.status = 'published' AND mr.result = 'loss') AS loss_count
+       FROM users u
+       JOIN builds b ON b.author_id = u.id AND b.status = 'published'
+       WHERE u.is_banned = 0
+       GROUP BY u.id
+       ORDER BY total_votes DESC, build_count DESC, u.id ASC
+       LIMIT 10`
+    )
+    .all();
+
+  const topCreators = creatorRows.map((r) => {
+    const buildCount = Number(r.build_count || 0);
+    const totalVotes = Number(r.total_votes || 0);
+    const winCount = Number(r.win_count || 0);
+    const lossCount = Number(r.loss_count || 0);
+    const totalGames = winCount + lossCount;
+    const isAdmin = r.role === 'admin';
+    return {
+      id: Number(r.id),
+      username: r.username,
+      riotTag: r.riot_tag,
+      isAdmin,
+      buildCount,
+      totalVotes,
+      winCount,
+      lossCount,
+      winrate: totalGames > 0 ? Math.round((winCount / totalGames) * 100) : null,
+      rank: computeTrollRank(buildCount, totalVotes, isAdmin),
+    };
+  });
+
+  const champRows = db
+    .prepare(
+      `SELECT
+        b.champion_id,
+        COUNT(*) AS build_count,
+        (SELECT COUNT(*) FROM votes v JOIN builds b2 ON b2.id = v.build_id WHERE b2.champion_id = b.champion_id AND b2.status = 'published') AS total_votes
+       FROM builds b
+       WHERE b.status = 'published'
+       GROUP BY b.champion_id
+       ORDER BY build_count DESC, total_votes DESC
+       LIMIT 8`
+    )
+    .all();
+
+  const topChampions = champRows.map((r) => ({
+    championId: r.champion_id,
+    buildCount: Number(r.build_count || 0),
+    totalVotes: Number(r.total_votes || 0),
+  }));
+
+  return { topBuilds, hallOfShame, topCreators, topChampions };
 }
 
 export function checkDbHealth() {

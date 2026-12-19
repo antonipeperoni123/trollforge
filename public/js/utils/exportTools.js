@@ -32,6 +32,8 @@ function aggregateItemsForBlock(itemIds) {
 
 export function buildLolItemSet(build) {
   const champ = getChampion(build.championId);
+  const starterItems = (build.starterItems || []).filter(Boolean).map(String);
+  const situationalItems = (build.situationalItems || []).filter(Boolean).map(String);
   const validItems = (build.items || []).filter(Boolean).map(String);
   const boots = [];
   const core = [];
@@ -43,6 +45,12 @@ export function buildLolItemSet(build) {
   }
 
   const blocks = [];
+  if (starterItems.length) {
+    blocks.push({
+      type: 'TrollForge — Start',
+      items: aggregateItemsForBlock(starterItems),
+    });
+  }
   if (boots.length) {
     blocks.push({
       type: 'TrollForge — Buty',
@@ -53,6 +61,12 @@ export function buildLolItemSet(build) {
     blocks.push({
       type: `TrollForge — Główny build (${build.lane || 'ANY'})`,
       items: aggregateItemsForBlock(core),
+    });
+  }
+  if (situationalItems.length) {
+    blocks.push({
+      type: 'TrollForge — Zamienniki sytuacyjne',
+      items: aggregateItemsForBlock(situationalItems),
     });
   }
   if (!blocks.length) {
@@ -76,9 +90,75 @@ export async function copyLolItemSet(build) {
   try {
     await navigator.clipboard.writeText(json);
     showToast('Skopiowano zestaw JSON! W LoL-u: Kolekcja → Przedmioty → Importuj → Wklej.', 'success');
+    return true;
   } catch {
     downloadLolItemSet(build);
+    return false;
   }
+}
+
+export async function openLolExportModal(build) {
+  const root = document.getElementById('modal-root');
+  if (!root) return copyLolItemSet(build);
+
+  const itemSet = buildLolItemSet(build);
+  const json = JSON.stringify(itemSet, null, 2);
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(json);
+    copied = true;
+  } catch {
+    copied = false;
+  }
+
+  const close = () => {
+    root.innerHTML = '';
+    document.removeEventListener('keydown', onEsc);
+  };
+  const onEsc = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  document.addEventListener('keydown', onEsc);
+
+  const safeJson = json
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  root.innerHTML = `
+    <div class="modal-backdrop" id="export-backdrop">
+      <div class="modal-card" style="max-width:560px;" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <h2 class="modal-title">Eksport do klienta LoL-a</h2>
+          <button class="modal-close" id="export-close" aria-label="Zamknij">×</button>
+        </div>
+        <div class="modal-body">
+          ${copied ? `<div class="demo-hint" style="margin-top:0;margin-bottom:14px;"><span>✅ <strong>JSON został już skopiowany do schowka!</strong></span></div>` : ''}
+          <ol class="export-steps">
+            <li>Otwórz klienta <strong>League of Legends</strong> i przejdź do zakładki <strong>Kolekcja → Przedmioty</strong>.</li>
+            <li>Kliknij ikonę <strong>Importuj zestaw przedmiotów</strong> (strzałka w dół obok przycisku „+”) i wybierz <strong>Wklej skopiowany zestaw</strong> (lub plik <code>.json</code>).</li>
+            <li>Zapisz zestaw — w sklepie podczas gry pojawi się automatycznie!</li>
+          </ol>
+          <pre class="export-json-preview">${safeJson}</pre>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost btn-sm" id="export-done">Zamknij</button>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-outline btn-sm" id="export-dl-btn">⬇ Pobierz .json</button>
+            <button type="button" class="btn btn-gold btn-sm" id="export-copy-btn">📋 Skopiuj ponownie</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  root.querySelector('#export-close')?.addEventListener('click', close);
+  root.querySelector('#export-done')?.addEventListener('click', close);
+  root.querySelector('#export-backdrop')?.addEventListener('click', (e) => {
+    if (e.target.id === 'export-backdrop') close();
+  });
+  root.querySelector('#export-dl-btn')?.addEventListener('click', () => downloadLolItemSet(build));
+  root.querySelector('#export-copy-btn')?.addEventListener('click', () => copyLolItemSet(build));
 }
 
 export function downloadLolItemSet(build) {

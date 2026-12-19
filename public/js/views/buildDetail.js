@@ -3,7 +3,9 @@ import {
   getChampion,
   getItem,
   getKeystone,
+  getRune,
   getRuneTree,
+  getShardInfo,
   getSpell,
   getTrollMeta,
   renderStatsChipsHtml,
@@ -11,7 +13,7 @@ import {
 import { escapeHtml, formatDatePl, navigate, state } from '../state.js';
 import { renderTrollBadge } from '../components/buildCard.js';
 import { showToast } from '../components/toast.js';
-import { copyLolItemSet, downloadBuildCardPng, downloadLolItemSet } from '../utils/exportTools.js';
+import { downloadBuildCardPng, downloadLolItemSet, openLolExportModal } from '../utils/exportTools.js';
 
 export async function renderBuildDetailView(container, buildId, ctx) {
   container.innerHTML = `<div class="loading-screen"><div class="spinner"></div><p>Ładowanie builda...</p></div>`;
@@ -63,7 +65,7 @@ export async function renderBuildDetailView(container, buildId, ctx) {
         const item = getItem(itemId);
         if (item) totalGold += item.gold;
         return `
-          <div class="detail-item-card" title="${item ? escapeHtml(item.description) : ''}">
+          <div class="detail-item-card" ${item ? `data-tt-item="${escapeHtml(item.id)}"` : ''}>
             ${
               item
                 ? `<img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.name)}" />`
@@ -119,7 +121,7 @@ export async function renderBuildDetailView(container, buildId, ctx) {
               <h1 class="hero-title" style="font-size:clamp(22px,3.2vw,34px);margin-bottom:6px;">${escapeHtml(build.title)}</h1>
               <div style="color:var(--text-soft);font-size:14px;">
                 Bohater: <strong>${escapeHtml(champName)}</strong> •
-                Autor: <strong>${escapeHtml(build.authorName)}</strong> <span style="color:var(--text-muted);">${escapeHtml(build.authorTag)}</span> •
+                Autor: <a href="#/user/${encodeURIComponent(build.authorName)}" class="author-link"><strong>${escapeHtml(build.authorName)}</strong></a> <span style="color:var(--text-muted);">${escapeHtml(build.authorTag)}</span> •
                 ${formatDatePl(build.createdAt)}
               </div>
             </div>
@@ -142,9 +144,11 @@ export async function renderBuildDetailView(container, buildId, ctx) {
               `
               : `<span style="color:#e9d5ff;font-size:13px;font-weight:600;">Szkic prywatny — widoczny tylko dla Ciebie.</span>`
           }
-          <button type="button" class="btn btn-gold btn-sm" id="btn-export-copy" title="Kopiuj JSON do importu w kliencie League of Legends">📋 Do LoL-a</button>
+          <button type="button" class="btn btn-gold btn-sm" id="btn-export-copy" title="Kopiuj JSON i pokaż instrukcję importu w kliencie LoL-a">📋 Do LoL-a</button>
           <button type="button" class="btn btn-outline btn-sm" id="btn-export-json" title="Pobierz plik JSON zestawu przedmiotów">⬇ .json</button>
           <button type="button" class="btn btn-outline btn-sm" id="btn-export-png" title="Pobierz grafikę PNG gotową na Discorda">🖼 Karta PNG</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-remix-build" title="Sklonuj ten build do kreatora jako własny wariant">🧬 Remixuj</button>
+          ${build.status === 'published' ? `<a href="#/compare/${build.id}" class="btn btn-ghost btn-sm" title="Porównaj z innym buildem">⚖ Porównaj</a>` : ''}
         </div>
         ${
           canModerate
@@ -175,6 +179,46 @@ export async function renderBuildDetailView(container, buildId, ctx) {
               <div class="form-label" style="margin-bottom:8px;">Suma statystyk z przedmiotów</div>
               ${renderStatsChipsHtml(build.items)}
             </div>
+            ${
+              (build.starterItems || []).length || (build.situationalItems || []).length
+                ? `<div class="extra-items-grid">
+                    ${
+                      (build.starterItems || []).length
+                        ? `<div>
+                            <div class="form-label" style="margin-bottom:6px;">Itemy startowe</div>
+                            <div class="toolbar-group">
+                              ${build.starterItems
+                                .map((id) => {
+                                  const it = getItem(id);
+                                  return it
+                                    ? `<div class="item-slot-mini" style="width:46px;height:46px;" data-tt-item="${escapeHtml(it.id)}"><img src="${escapeHtml(it.iconUrl)}" alt="${escapeHtml(it.name)}" /></div>`
+                                    : '';
+                                })
+                                .join('')}
+                            </div>
+                          </div>`
+                        : ''
+                    }
+                    ${
+                      (build.situationalItems || []).length
+                        ? `<div>
+                            <div class="form-label" style="margin-bottom:6px;">Zamienniki sytuacyjne</div>
+                            <div class="toolbar-group">
+                              ${build.situationalItems
+                                .map((id) => {
+                                  const it = getItem(id);
+                                  return it
+                                    ? `<div class="item-slot-mini" style="width:46px;height:46px;" data-tt-item="${escapeHtml(it.id)}"><img src="${escapeHtml(it.iconUrl)}" alt="${escapeHtml(it.name)}" /></div>`
+                                    : '';
+                                })
+                                .join('')}
+                            </div>
+                          </div>`
+                        : ''
+                    }
+                  </div>`
+                : ''
+            }
           </section>
 
           ${
@@ -251,20 +295,60 @@ export async function renderBuildDetailView(container, buildId, ctx) {
         <div>
           <section class="panel">
             <h2 class="panel-title">Runy</h2>
-            <div class="rune-detail-row">
+            <div class="rune-detail-row" ${keystone ? `data-tt-rune="${keystone.id}"` : ''}>
               ${keystone ? `<img src="${escapeHtml(keystone.iconUrl)}" alt="${escapeHtml(keystone.name)}" />` : ''}
               <div>
                 <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Główna (${escapeHtml(primaryTree?.name || '—')})</div>
                 <div style="font-weight:800;color:var(--gold-bright);">${escapeHtml(keystone?.name || 'Brak')}</div>
               </div>
             </div>
-            <div class="rune-detail-row" style="margin-bottom:0;">
+            ${
+              (build.runes?.primaryPerks || []).length
+                ? `<div class="toolbar-group" style="margin-bottom:12px;">
+                    ${build.runes.primaryPerks
+                      .map((id) => {
+                        const r = getRune(id);
+                        return r
+                          ? `<img class="rune-mini" style="width:36px;height:36px;" src="${escapeHtml(r.iconUrl)}" alt="${escapeHtml(r.name)}" data-tt-rune="${r.id}" />`
+                          : '';
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            <div class="rune-detail-row" ${secondaryTree ? `data-tt-tree="${secondaryTree.id}"` : ''} style="margin-bottom:${(build.runes?.secondaryPerks || []).length || (build.runes?.shards || []).length ? '10px' : '0'};">
               ${secondaryTree ? `<img src="${escapeHtml(secondaryTree.iconUrl)}" alt="${escapeHtml(secondaryTree.name)}" />` : ''}
               <div>
                 <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;font-weight:700;">Drugorzędna</div>
                 <div style="font-weight:800;color:var(--gold-bright);">${escapeHtml(secondaryTree?.name || 'Brak')}</div>
               </div>
             </div>
+            ${
+              (build.runes?.secondaryPerks || []).length
+                ? `<div class="toolbar-group" style="margin-bottom:12px;">
+                    ${build.runes.secondaryPerks
+                      .map((id) => {
+                        const r = getRune(id);
+                        return r
+                          ? `<img class="rune-mini" style="width:34px;height:34px;" src="${escapeHtml(r.iconUrl)}" alt="${escapeHtml(r.name)}" data-tt-rune="${r.id}" />`
+                          : '';
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              (build.runes?.shards || []).length
+                ? `<div class="tags-row" style="margin-top:8px;">
+                    ${build.runes.shards
+                      .map((k) => {
+                        const sh = getShardInfo(k);
+                        return sh ? `<span class="stat-chip" style="font-size:11px;">${sh.icon} ${escapeHtml(sh.label)}</span>` : '';
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
           </section>
 
           <section class="panel">
@@ -274,7 +358,7 @@ export async function renderBuildDetailView(container, buildId, ctx) {
                 .filter(Boolean)
                 .map(
                   (s) => `
-                  <div class="detail-item-card" style="flex:1;min-width:120px;">
+                  <div class="detail-item-card" style="flex:1;min-width:120px;" data-tt-spell="${escapeHtml(s.id)}">
                     <img src="${escapeHtml(s.iconUrl)}" alt="${escapeHtml(s.name)}" style="border-color:var(--border);" />
                     <div class="detail-item-name">${escapeHtml(s.name)}</div>
                   </div>
@@ -290,6 +374,32 @@ export async function renderBuildDetailView(container, buildId, ctx) {
               <span style="color:var(--text-muted);font-size:13px;">Maksowanie</span>
               <strong style="font-size:16px;color:var(--cyan);letter-spacing:0.06em;">${escapeHtml(build.skillOrder)}</strong>
             </div>
+            ${
+              (build.skillLevels || []).length === 18
+                ? `<div style="overflow-x:auto;margin-bottom:12px;">
+                    <div class="skill-matrix skill-matrix-readonly">
+                      <div class="skill-matrix-head">
+                        <span></span>
+                        ${Array.from({ length: 18 }, (_, i) => `<span>${i + 1}</span>`).join('')}
+                      </div>
+                      ${['Q', 'W', 'E', 'R']
+                        .map(
+                          (skill) => `
+                          <div class="skill-matrix-row">
+                            <strong class="skill-key skill-${skill.toLowerCase()}">${skill}</strong>
+                            ${build.skillLevels
+                              .map((picked) =>
+                                `<span class="skill-cell ${picked === skill ? `on skill-bg-${skill.toLowerCase()}` : ''}">${picked === skill ? skill : ''}</span>`
+                              )
+                              .join('')}
+                          </div>
+                        `
+                        )
+                        .join('')}
+                    </div>
+                  </div>`
+                : ''
+            }
             <div style="padding:12px;border-radius:var(--radius-sm);background:var(--bg-0);border:1px solid ${trollMeta.color};">
               <div style="font-weight:800;color:${trollMeta.color};margin-bottom:4px;">${'🔥'.repeat(build.trollLevel)} ${escapeHtml(trollMeta.label)} (${build.trollLevel}/5)</div>
               <div style="font-size:13px;color:var(--text-soft);">${escapeHtml(trollMeta.desc)}</div>
@@ -327,18 +437,24 @@ export async function renderBuildDetailView(container, buildId, ctx) {
     });
 
     container.querySelector('#btn-copy-link')?.addEventListener('click', async () => {
-      const shareUrl = window.location.href;
+      const shareUrl = `${window.location.origin}/b/${build.id}`;
       try {
         await navigator.clipboard.writeText(shareUrl);
-        showToast('Link do builda skopiowany do schowka!', 'success');
+        showToast('Link na Discorda (z podglądem!) skopiowany do schowka!', 'success');
       } catch {
         showToast(`Link: ${shareUrl}`, 'info');
       }
     });
 
-    container.querySelector('#btn-export-copy')?.addEventListener('click', () => copyLolItemSet(build));
+    container.querySelector('#btn-export-copy')?.addEventListener('click', () => openLolExportModal(build));
     container.querySelector('#btn-export-json')?.addEventListener('click', () => downloadLolItemSet(build));
     container.querySelector('#btn-export-png')?.addEventListener('click', () => downloadBuildCardPng(build));
+    container.querySelector('#btn-remix-build')?.addEventListener('click', () => {
+      ctx.openCreateBuildFromPrefill({
+        ...build,
+        title: `${build.title} (Mój wariant)`.slice(0, 80),
+      });
+    });
 
     const handleMatchReport = async (result) => {
       if (!state.user) return ctx.openLogin();

@@ -3,6 +3,8 @@ import {
   LANES,
   PRESET_TAGS,
   SKILL_ORDERS,
+  STAT_SHARD_ROWS,
+  generateSkillLevels,
   getChampion,
   getItem,
   getTrollMeta,
@@ -31,6 +33,12 @@ export function openBuildEditor({
     gd.runeTrees.find((t) => t.id !== defaultPrimary)?.id ||
     null;
 
+  const defaultPrimaryPerks = (primaryTreeObj?.slots || []).slice(1, 4).map((row) => row[0]?.id || null).filter(Boolean);
+  const secTreeObj = gd.runeTrees.find((t) => t.id === defaultSecondary);
+  const defaultSecondaryPerks = (secTreeObj?.slots || []).slice(1, 3).map((row) => row[0]?.id || null).filter(Boolean);
+  const defaultShards = STAT_SHARD_ROWS.map((row) => row[0].key);
+
+  const seedRunes = seed?.runes || {};
   const draft = {
     championId: defaultChamp,
     title: seed?.title || '',
@@ -39,22 +47,53 @@ export function openBuildEditor({
     items: seed?.items
       ? Array.from({ length: 6 }, (_, i) => seed.items[i] || null)
       : Array(6).fill(null),
+    starterItems: seed?.starterItems
+      ? Array.from({ length: 2 }, (_, i) => seed.starterItems[i] || null)
+      : Array(2).fill(null),
+    situationalItems: seed?.situationalItems
+      ? Array.from({ length: 4 }, (_, i) => seed.situationalItems[i] || null)
+      : Array(4).fill(null),
     primaryRuneTree: defaultPrimary,
     keystoneId: defaultKeystone,
     secondaryRuneTree: defaultSecondary,
+    runes: {
+      primaryPerks:
+        Array.isArray(seedRunes.primaryPerks) && seedRunes.primaryPerks.length === 3
+          ? [...seedRunes.primaryPerks]
+          : defaultPrimaryPerks,
+      secondaryPerks:
+        Array.isArray(seedRunes.secondaryPerks) && seedRunes.secondaryPerks.length === 2
+          ? [...seedRunes.secondaryPerks]
+          : defaultSecondaryPerks,
+      shards:
+        Array.isArray(seedRunes.shards) && seedRunes.shards.length === 3
+          ? [...seedRunes.shards]
+          : defaultShards,
+    },
     spell1Id: seed?.spell1Id || 'SummonerFlash',
     spell2Id: seed?.spell2Id || 'SummonerDot',
     skillOrder: seed?.skillOrder || 'Q > W > E',
+    skillLevels:
+      Array.isArray(seed?.skillLevels) && seed.skillLevels.length === 18
+        ? [...seed.skillLevels]
+        : generateSkillLevels(seed?.skillOrder || 'Q > W > E'),
     tags: seed?.tags ? [...seed.tags] : [],
     guide: seed?.guide || '',
   };
 
+  let slotSection = 'main'; // 'main' | 'starter' | 'situational'
   let activeSlot = 0;
   let itemSearch = '';
   let itemCategory = 'completed';
   let champSearch = '';
   let saving = false;
   let errorMsg = '';
+
+  function getActiveArray() {
+    if (slotSection === 'starter') return draft.starterItems;
+    if (slotSection === 'situational') return draft.situationalItems;
+    return draft.items;
+  }
 
   function close() {
     root.innerHTML = '';
@@ -72,6 +111,7 @@ export function openBuildEditor({
       if (q && !item.name.toLowerCase().includes(q) && !item.description.toLowerCase().includes(q)) {
         return false;
       }
+      if (itemCategory === 'starter') return item.isStarter || item.gold <= 500;
       if (itemCategory === 'completed') return item.isCompleted;
       if (itemCategory === 'ap') return item.isAP && item.isCompleted;
       if (itemCategory === 'ad') return item.isAD && item.isCompleted;
@@ -79,7 +119,7 @@ export function openBuildEditor({
       if (itemCategory === 'as') return item.isAS && item.isCompleted;
       if (itemCategory === 'tank') return item.isTank && item.isCompleted;
       if (itemCategory === 'boots') return item.isBoot;
-      if (itemCategory === 'memes') return true;
+      if (itemCategory === 'all') return true;
       return true;
     });
   }
@@ -97,27 +137,79 @@ export function openBuildEditor({
     const completed = gd.items.filter((i) => i.isCompleted && !i.isBoot);
     const pool = completed.length ? completed : gd.items;
     const picked = [];
+    const used = new Set();
+
     if (boots.length) {
-      picked.push(boots[Math.floor(Math.random() * boots.length)].id);
+      const b = boots[Math.floor(Math.random() * boots.length)].id;
+      picked.push(b);
+      used.add(b);
     }
-    while (picked.length < 6 && pool.length) {
+    let guard = 0;
+    while (picked.length < 6 && pool.length && guard < 120) {
+      guard += 1;
       const candidate = pool[Math.floor(Math.random() * pool.length)].id;
+      if (used.has(candidate)) continue;
       picked.push(candidate);
+      used.add(candidate);
     }
     draft.items = Array.from({ length: 6 }, (_, i) => picked[i] || null);
     renderItemsArea();
   }
 
+  function moveActiveMainSlot(delta) {
+    if (slotSection !== 'main') return;
+    const next = activeSlot + delta;
+    if (next < 0 || next > 5) return;
+    const tmp = draft.items[activeSlot];
+    draft.items[activeSlot] = draft.items[next];
+    draft.items[next] = tmp;
+    activeSlot = next;
+    renderItemsArea();
+  }
+
   function renderItemsArea() {
+    const arr = getActiveArray();
+    if (activeSlot >= arr.length) activeSlot = 0;
+
+    const tabsEl = root.querySelector('#ed-slot-tabs');
+    if (tabsEl) {
+      const mainCount = draft.items.filter(Boolean).length;
+      const startCount = draft.starterItems.filter(Boolean).length;
+      const sitCount = draft.situationalItems.filter(Boolean).length;
+      tabsEl.innerHTML = `
+        <button type="button" class="pill-btn ${slotSection === 'main' ? 'active' : ''}" data-slot-sec="main">Główny (${mainCount}/6)</button>
+        <button type="button" class="pill-btn ${slotSection === 'starter' ? 'active' : ''}" data-slot-sec="starter">Start (${startCount}/2)</button>
+        <button type="button" class="pill-btn ${slotSection === 'situational' ? 'active' : ''}" data-slot-sec="situational">Sytuacyjne (${sitCount}/4)</button>
+      `;
+      tabsEl.querySelectorAll('[data-slot-sec]').forEach((b) => {
+        b.addEventListener('click', () => {
+          slotSection = b.dataset.slotSec;
+          activeSlot = 0;
+          if (slotSection === 'starter') {
+            itemCategory = 'starter';
+          } else if (itemCategory === 'starter') {
+            itemCategory = 'completed';
+          }
+          root.querySelectorAll('[data-item-cat]').forEach((cb) => {
+            cb.classList.toggle('active', cb.dataset.itemCat === itemCategory);
+          });
+          renderItemsArea();
+        });
+      });
+    }
+
     const slotsEl = root.querySelector('#editor-slots');
     const goldEl = root.querySelector('#editor-total-gold');
     const gridEl = root.querySelector('#editor-item-grid');
+    const reorderEl = root.querySelector('#editor-reorder-bar');
+
     if (slotsEl) {
-      slotsEl.innerHTML = draft.items
+      slotsEl.style.gridTemplateColumns = `repeat(${arr.length}, minmax(48px, 68px))`;
+      slotsEl.innerHTML = arr
         .map((itemId, idx) => {
           const item = itemId ? getItem(itemId) : null;
           return `
-            <div class="editor-slot ${activeSlot === idx ? 'active' : ''}" data-slot-idx="${idx}" title="${item ? `${escapeHtml(item.name)} (${item.gold} zł)` : `Slot ${idx + 1}`}">
+            <div class="editor-slot ${activeSlot === idx ? 'active' : ''}" data-slot-idx="${idx}" ${item ? `data-tt-item="${escapeHtml(item.id)}"` : ''}>
               ${
                 item
                   ? `<img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.name)}" />
@@ -141,11 +233,15 @@ export function openBuildEditor({
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const idx = Number(btn.dataset.clearSlot);
-          draft.items[idx] = null;
+          arr[idx] = null;
           activeSlot = idx;
           renderItemsArea();
         });
       });
+    }
+
+    if (reorderEl) {
+      reorderEl.classList.toggle('hidden', slotSection !== 'main');
     }
 
     if (goldEl) {
@@ -158,27 +254,57 @@ export function openBuildEditor({
     }
 
     if (gridEl) {
+      const pickedSet = new Set(arr.filter(Boolean));
+      const hasOtherBoot =
+        slotSection === 'main' &&
+        draft.items.some((id, idx) => idx !== activeSlot && id && getItem(id)?.isBoot);
+
       const filtered = getFilteredItems();
       if (!filtered.length) {
         gridEl.innerHTML = `<div style="grid-column: 1 / -1; text-align:center; padding: 24px; color: var(--text-muted); font-size: 13px;">Brak pasujących przedmiotów.</div>`;
       } else {
         gridEl.innerHTML = filtered
-          .map(
-            (item) => `
-            <button type="button" class="picker-item-btn" data-pick-item="${escapeHtml(item.id)}" title="${escapeHtml(item.name)} — ${item.gold} zł&#10;${escapeHtml(item.plaintext || item.description)}">
-              <img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.name)}" loading="lazy" />
-            </button>
-          `
-          )
+          .map((item) => {
+            const isPicked = pickedSet.has(item.id) && arr[activeSlot] !== item.id;
+            const isBlockedBoot = slotSection === 'main' && item.isBoot && hasOtherBoot;
+            return `
+              <button
+                type="button"
+                class="picker-item-btn ${isPicked || isBlockedBoot ? 'picked' : ''}"
+                data-pick-item="${escapeHtml(item.id)}"
+                data-tt-item="${escapeHtml(item.id)}"
+              >
+                <img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.name)}" loading="lazy" />
+              </button>
+            `;
+          })
           .join('');
 
         gridEl.querySelectorAll('[data-pick-item]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            draft.items[activeSlot] = btn.dataset.pickItem;
-            const nextEmpty = draft.items.findIndex((x, i) => i > activeSlot && !x);
+            const id = btn.dataset.pickItem;
+            const pickedItem = getItem(id);
+
+            const dupIdx = arr.findIndex((x, i) => i !== activeSlot && x === id);
+            if (dupIdx !== -1) {
+              showToast('Ten przedmiot jest już w tym zestawie!', 'error');
+              return;
+            }
+            if (slotSection === 'main' && pickedItem?.isBoot) {
+              const otherBootIdx = draft.items.findIndex(
+                (x, i) => i !== activeSlot && x && getItem(x)?.isBoot
+              );
+              if (otherBootIdx !== -1) {
+                showToast('Możesz mieć maksymalnie 1 parę butów w głównym buildzie!', 'error');
+                return;
+              }
+            }
+
+            arr[activeSlot] = id;
+            const nextEmpty = arr.findIndex((x, i) => i > activeSlot && !x);
             if (nextEmpty !== -1) {
               activeSlot = nextEmpty;
-            } else if (activeSlot < 5) {
+            } else if (activeSlot < arr.length - 1) {
               activeSlot += 1;
             }
             renderItemsArea();
@@ -225,16 +351,20 @@ export function openBuildEditor({
   function renderRunesAndSpells() {
     const pTreeEl = root.querySelector('#ed-primary-trees');
     const keyEl = root.querySelector('#ed-keystones');
+    const pMinorEl = root.querySelector('#ed-primary-minors');
     const sTreeEl = root.querySelector('#ed-secondary-trees');
+    const sMinorEl = root.querySelector('#ed-secondary-minors');
+    const shardsEl = root.querySelector('#ed-shards');
     const spEl = root.querySelector('#ed-spells');
 
     const activePrimary = gd.runeTrees.find((t) => t.id === draft.primaryRuneTree) || gd.runeTrees[0];
+    const activeSecondary = gd.runeTrees.find((t) => t.id === draft.secondaryRuneTree);
 
     if (pTreeEl) {
       pTreeEl.innerHTML = gd.runeTrees
         .map(
           (t) => `
-          <button type="button" class="icon-choice-btn rune ${t.id === draft.primaryRuneTree ? 'active' : ''}" data-ptree="${t.id}" title="${escapeHtml(t.name)}">
+          <button type="button" class="icon-choice-btn rune ${t.id === draft.primaryRuneTree ? 'active' : ''}" data-ptree="${t.id}" data-tt-tree="${t.id}">
             <img src="${escapeHtml(t.iconUrl)}" alt="${escapeHtml(t.name)}" />
             <span>${escapeHtml(t.name)}</span>
           </button>
@@ -247,8 +377,17 @@ export function openBuildEditor({
           draft.primaryRuneTree = nextId;
           const nextTree = gd.runeTrees.find((t) => t.id === nextId);
           draft.keystoneId = nextTree?.keystones[0]?.id || null;
+          draft.runes.primaryPerks = (nextTree?.slots || [])
+            .slice(1, 4)
+            .map((row) => row[0]?.id)
+            .filter(Boolean);
           if (draft.secondaryRuneTree === nextId) {
-            draft.secondaryRuneTree = gd.runeTrees.find((t) => t.id !== nextId)?.id || null;
+            const alt = gd.runeTrees.find((t) => t.id !== nextId);
+            draft.secondaryRuneTree = alt?.id || null;
+            draft.runes.secondaryPerks = (alt?.slots || [])
+              .slice(1, 3)
+              .map((row) => row[0]?.id)
+              .filter(Boolean);
           }
           renderRunesAndSpells();
         });
@@ -259,7 +398,7 @@ export function openBuildEditor({
       keyEl.innerHTML = activePrimary.keystones
         .map(
           (k) => `
-          <button type="button" class="icon-choice-btn rune ${k.id === draft.keystoneId ? 'active' : ''}" data-keystone="${k.id}" title="${escapeHtml(k.name)}">
+          <button type="button" class="icon-choice-btn rune ${k.id === draft.keystoneId ? 'active' : ''}" data-keystone="${k.id}" data-tt-rune="${k.id}">
             <img src="${escapeHtml(k.iconUrl)}" alt="${escapeHtml(k.name)}" />
             <span>${escapeHtml(k.name)}</span>
           </button>
@@ -274,12 +413,43 @@ export function openBuildEditor({
       });
     }
 
+    if (pMinorEl && activePrimary?.slots) {
+      pMinorEl.innerHTML = activePrimary.slots
+        .slice(1, 4)
+        .map(
+          (row, rIdx) => `
+          <div class="rune-minor-row">
+            ${row
+              .map(
+                (r) => `
+                <button type="button" class="rune-dot-btn ${draft.runes.primaryPerks.includes(r.id) ? 'active' : ''}" data-pminor-row="${rIdx}" data-pminor-id="${r.id}" data-tt-rune="${r.id}">
+                  <img src="${escapeHtml(r.iconUrl)}" alt="${escapeHtml(r.name)}" />
+                </button>
+              `
+              )
+              .join('')}
+          </div>
+        `
+        )
+        .join('');
+      pMinorEl.querySelectorAll('[data-pminor-id]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const rIdx = Number(b.dataset.pminorRow);
+          const id = Number(b.dataset.pminorId);
+          const arr = Array.from({ length: 3 }, (_, i) => draft.runes.primaryPerks[i] || null);
+          arr[rIdx] = id;
+          draft.runes.primaryPerks = arr.filter(Boolean);
+          renderRunesAndSpells();
+        });
+      });
+    }
+
     if (sTreeEl) {
       sTreeEl.innerHTML = gd.runeTrees
         .filter((t) => t.id !== draft.primaryRuneTree)
         .map(
           (t) => `
-          <button type="button" class="icon-choice-btn rune ${t.id === draft.secondaryRuneTree ? 'active' : ''}" data-stree="${t.id}" title="${escapeHtml(t.name)}">
+          <button type="button" class="icon-choice-btn rune ${t.id === draft.secondaryRuneTree ? 'active' : ''}" data-stree="${t.id}" data-tt-tree="${t.id}">
             <img src="${escapeHtml(t.iconUrl)}" alt="${escapeHtml(t.name)}" />
             <span>${escapeHtml(t.name)}</span>
           </button>
@@ -288,7 +458,75 @@ export function openBuildEditor({
         .join('');
       sTreeEl.querySelectorAll('[data-stree]').forEach((b) => {
         b.addEventListener('click', () => {
-          draft.secondaryRuneTree = Number(b.dataset.stree);
+          const nextId = Number(b.dataset.stree);
+          draft.secondaryRuneTree = nextId;
+          const nextTree = gd.runeTrees.find((t) => t.id === nextId);
+          draft.runes.secondaryPerks = (nextTree?.slots || [])
+            .slice(1, 3)
+            .map((row) => row[0]?.id)
+            .filter(Boolean);
+          renderRunesAndSpells();
+        });
+      });
+    }
+
+    if (sMinorEl && activeSecondary?.slots) {
+      sMinorEl.innerHTML = activeSecondary.slots
+        .slice(1, 4)
+        .map(
+          (row, rIdx) => `
+          <div class="rune-minor-row">
+            ${row
+              .map(
+                (r) => `
+                <button type="button" class="rune-dot-btn ${draft.runes.secondaryPerks.includes(r.id) ? 'active' : ''}" data-sminor-row="${rIdx + 1}" data-sminor-id="${r.id}" data-tt-rune="${r.id}">
+                  <img src="${escapeHtml(r.iconUrl)}" alt="${escapeHtml(r.name)}" />
+                </button>
+              `
+              )
+              .join('')}
+          </div>
+        `
+        )
+        .join('');
+      sMinorEl.querySelectorAll('[data-sminor-id]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const rowIdx = Number(b.dataset.sminorRow);
+          const id = Number(b.dataset.sminorId);
+          const sameRowIds = new Set((activeSecondary.slots[rowIdx] || []).map((r) => r.id));
+          let next = draft.runes.secondaryPerks.filter((pid) => !sameRowIds.has(pid));
+          if (draft.runes.secondaryPerks.includes(id)) {
+            draft.runes.secondaryPerks = next;
+          } else {
+            next.push(id);
+            if (next.length > 2) next = next.slice(next.length - 2);
+            draft.runes.secondaryPerks = next;
+          }
+          renderRunesAndSpells();
+        });
+      });
+    }
+
+    if (shardsEl) {
+      shardsEl.innerHTML = STAT_SHARD_ROWS.map(
+        (row, rIdx) => `
+          <div class="shard-row">
+            ${row
+              .map(
+                (sh) => `
+                <button type="button" class="pill-btn shard-btn ${draft.runes.shards[rIdx] === sh.key ? 'active' : ''}" data-shard-row="${rIdx}" data-shard-key="${sh.key}">
+                  ${sh.icon} ${escapeHtml(sh.label)}
+                </button>
+              `
+              )
+              .join('')}
+          </div>
+        `
+      ).join('');
+      shardsEl.querySelectorAll('[data-shard-key]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const rIdx = Number(b.dataset.shardRow);
+          draft.runes.shards[rIdx] = b.dataset.shardKey;
           renderRunesAndSpells();
         });
       });
@@ -301,7 +539,7 @@ export function openBuildEditor({
           const is1 = draft.spell1Id === s.id;
           const is2 = draft.spell2Id === s.id;
           return `
-            <button type="button" class="icon-choice-btn ${is1 || is2 ? 'active' : ''}" data-spell="${escapeHtml(s.id)}" title="${escapeHtml(s.name)}">
+            <button type="button" class="icon-choice-btn ${is1 || is2 ? 'active' : ''}" data-spell="${escapeHtml(s.id)}" data-tt-spell="${escapeHtml(s.id)}">
               <img src="${escapeHtml(s.iconUrl)}" alt="${escapeHtml(s.name)}" />
               <span>${escapeHtml(s.name)}</span>
             </button>
@@ -318,6 +556,42 @@ export function openBuildEditor({
         });
       });
     }
+  }
+
+  function renderSkillMatrix() {
+    const el = root.querySelector('#ed-skill-matrix');
+    if (!el) return;
+    const rows = ['Q', 'W', 'E', 'R'];
+    el.innerHTML = `
+      <div class="skill-matrix">
+        <div class="skill-matrix-head">
+          <span></span>
+          ${Array.from({ length: 18 }, (_, i) => `<span>${i + 1}</span>`).join('')}
+        </div>
+        ${rows
+          .map(
+            (skill) => `
+            <div class="skill-matrix-row">
+              <strong class="skill-key skill-${skill.toLowerCase()}">${skill}</strong>
+              ${draft.skillLevels
+                .map((picked, idx) => {
+                  const isOn = picked === skill;
+                  return `<button type="button" class="skill-cell ${isOn ? `on skill-bg-${skill.toLowerCase()}` : ''}" data-slvl="${idx}" data-skey="${skill}" title="Poziom ${idx + 1}: ${skill}">${isOn ? skill : ''}</button>`;
+                })
+                .join('')}
+            </div>
+          `
+          )
+          .join('')}
+      </div>
+    `;
+    el.querySelectorAll('[data-slvl]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const idx = Number(b.dataset.slvl);
+        draft.skillLevels[idx] = b.dataset.skey;
+        renderSkillMatrix();
+      });
+    });
   }
 
   async function saveWithStatus(targetStatus) {
@@ -340,7 +614,12 @@ export function openBuildEditor({
     setSavingButtons(true);
 
     try {
-      const payload = { ...draft, status: targetStatus };
+      const payload = {
+        ...draft,
+        starterItems: draft.starterItems.filter(Boolean),
+        situationalItems: draft.situationalItems.filter(Boolean),
+        status: targetStatus,
+      };
       const res = existingBuild
         ? await api.updateBuild(existingBuild.id, payload)
         : await api.createBuild(payload);
@@ -379,20 +658,21 @@ export function openBuildEditor({
 
   const itemCategories = [
     ['completed', 'Główne'],
+    ['starter', 'Start'],
     ['ap', 'AP'],
     ['ad', 'AD'],
     ['crit', 'Krytyk'],
     ['as', 'AS / On-Hit'],
     ['tank', 'Tank'],
     ['boots', 'Buty'],
-    ['memes', 'Wszystkie (Memy)'],
+    ['all', 'Wszystkie'],
   ];
 
   root.innerHTML = `
     <div class="modal-backdrop" id="editor-backdrop">
       <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="editor-title">
         <div class="modal-header">
-          <h2 class="modal-title" id="editor-title">${existingBuild ? 'Edytuj Troll Build' : 'Kreator Troll Builda'}</h2>
+          <h2 class="modal-title" id="editor-title">${existingBuild ? 'Edytuj Troll Build' : prefillBuild ? 'Nowy build (szablon / remix)' : 'Kreator Troll Builda'}</h2>
           <button class="modal-close" id="editor-close" aria-label="Zamknij">×</button>
         </div>
 
@@ -436,14 +716,21 @@ export function openBuildEditor({
               </div>
 
               <div class="form-field">
-                <label class="form-label">Runa główna i kluczowa</label>
+                <label class="form-label">Drzewko główne, runa kluczowa i 3 małe runy</label>
                 <div id="ed-primary-trees" class="icon-choice-row" style="margin-bottom: 8px;"></div>
-                <div id="ed-keystones" class="icon-choice-row"></div>
+                <div id="ed-keystones" class="icon-choice-row" style="margin-bottom: 8px;"></div>
+                <div id="ed-primary-minors" class="rune-minors-wrap"></div>
               </div>
 
               <div class="form-field">
-                <label class="form-label">Drzewko drugorzędne</label>
-                <div id="ed-secondary-trees" class="icon-choice-row"></div>
+                <label class="form-label">Drzewko drugorzędne (wybierz 2 małe runy)</label>
+                <div id="ed-secondary-trees" class="icon-choice-row" style="margin-bottom: 8px;"></div>
+                <div id="ed-secondary-minors" class="rune-minors-wrap"></div>
+              </div>
+
+              <div class="form-field">
+                <label class="form-label">Odłamki statystyk (3 rzędy)</label>
+                <div id="ed-shards" class="shards-wrap"></div>
               </div>
 
               <div class="form-field">
@@ -452,13 +739,14 @@ export function openBuildEditor({
               </div>
 
               <div class="form-field">
-                <label class="form-label">Kolejność maksowania umiejętności</label>
-                <div class="toolbar-group" id="ed-skills">
+                <label class="form-label">Priorytet i tabela umiejętności (1–18)</label>
+                <div class="toolbar-group" id="ed-skills" style="margin-bottom:8px;">
                   ${SKILL_ORDERS.map(
                     (ord) =>
                       `<button type="button" class="pill-btn ${draft.skillOrder === ord ? 'active' : ''}" data-skill="${ord}">${ord}</button>`
                   ).join('')}
                 </div>
+                <div id="ed-skill-matrix" style="overflow-x:auto;"></div>
               </div>
 
               <div class="form-field">
@@ -479,19 +767,27 @@ export function openBuildEditor({
 
             <div>
               <div class="form-field">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
-                  <label class="form-label" style="margin:0;">6 Przedmiotów — koszt: <span id="editor-total-gold" style="color:#facc15;">0 zł</span></label>
-                  <button type="button" class="btn btn-ghost btn-xs" id="btn-random-items">🎲 Losuj troll itemy</button>
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                  <div class="toolbar-group" id="ed-slot-tabs"></div>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-random-items">🎲 Losuj legalne</button>
+                </div>
+                <div style="font-size:12px;color:var(--gold);font-weight:700;margin-bottom:6px;">
+                  Koszt głównego builda: <span id="editor-total-gold" style="color:#facc15;">0 zł</span>
                 </div>
                 <div id="editor-slots" class="editor-slots-row"></div>
+                <div id="editor-reorder-bar" class="toolbar-group" style="margin-top:8px;">
+                  <span style="font-size:11px;color:var(--text-muted);">Kolejność slotu:</span>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-slot-left">← W lewo</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-slot-right">W prawo →</button>
+                </div>
                 <div id="editor-live-stats" style="margin-top:10px;"></div>
                 <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">
-                  Kliknij slot, a potem wybierz przedmiot poniżej. Możesz nawet włożyć 6× ten sam przedmiot!
+                  Blokada duplikatów aktywna (maks. 1 szt. każdego itemu i 1 para butów).
                 </div>
               </div>
 
               <div class="item-picker-box">
-                <input class="input" id="ed-item-search" placeholder="Szukaj przedmiotu (np. Rabadon, Ostrze, Łza)..." />
+                <input class="input" id="ed-item-search" placeholder="Szukaj przedmiotu (np. Rabadon, Ostrze, Doran)..." />
                 <div class="toolbar-group" id="ed-item-cats">
                   ${itemCategories
                     .map(
@@ -556,7 +852,9 @@ export function openBuildEditor({
   root.querySelectorAll('[data-skill]').forEach((btn) => {
     btn.addEventListener('click', () => {
       draft.skillOrder = btn.dataset.skill;
+      draft.skillLevels = generateSkillLevels(draft.skillOrder);
       root.querySelectorAll('[data-skill]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderSkillMatrix();
     });
   });
 
@@ -591,6 +889,8 @@ export function openBuildEditor({
   });
 
   root.querySelector('#btn-random-items')?.addEventListener('click', randomizeTrollItems);
+  root.querySelector('#btn-slot-left')?.addEventListener('click', () => moveActiveMainSlot(-1));
+  root.querySelector('#btn-slot-right')?.addEventListener('click', () => moveActiveMainSlot(1));
 
   root.querySelectorAll('[data-save-status]').forEach((btn) => {
     btn.addEventListener('click', () => saveWithStatus(btn.dataset.saveStatus));
@@ -598,5 +898,6 @@ export function openBuildEditor({
 
   renderChampSelect();
   renderRunesAndSpells();
+  renderSkillMatrix();
   renderItemsArea();
 }

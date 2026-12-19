@@ -49,6 +49,15 @@ export function parseRoute(hash) {
   if (parts[0] === 'roulette') {
     return { name: 'roulette', param: null };
   }
+  if (parts[0] === 'leaderboard') {
+    return { name: 'leaderboard', param: null };
+  }
+  if (parts[0] === 'compare') {
+    return { name: 'compare', param: parts.slice(1).join('/') || null };
+  }
+  if (parts[0] === 'user' && parts[1]) {
+    return { name: 'user', param: decodeURIComponent(parts[1]) };
+  }
   if (parts[0] === 'my-builds') {
     return { name: 'my-builds', param: null };
   }

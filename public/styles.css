@@ -1733,6 +1733,363 @@ img {
   transform: scale(0.99);
 }
 
+/* Global Hextech Floating Tooltip */
+.tf-tooltip {
+  position: fixed;
+  z-index: 500;
+  max-width: 310px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(8, 12, 22, 0.97);
+  border: 1px solid var(--gold);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.72), 0 0 16px rgba(200, 170, 110, 0.16);
+  pointer-events: none;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-soft);
+}
+
+.tf-tooltip .tt-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.tf-tooltip .tt-head img {
+  width: 38px;
+  height: 38px;
+  border-radius: 7px;
+  border: 1px solid var(--gold);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.tf-tooltip .tt-head img.round {
+  border-radius: 50%;
+}
+
+.tf-tooltip .tt-title {
+  font-weight: 800;
+  color: var(--gold-bright);
+  font-size: 13.5px;
+}
+
+.tf-tooltip .tt-gold {
+  font-size: 12px;
+  font-weight: 700;
+  color: #facc15;
+}
+
+.tf-tooltip .tt-sub {
+  font-size: 11px;
+  color: var(--cyan);
+  font-weight: 700;
+}
+
+.tf-tooltip .tt-stats {
+  margin: 6px 0;
+}
+
+.tf-tooltip .tt-stats .stat-chip {
+  font-size: 10.5px;
+  padding: 2px 6px;
+}
+
+.tf-tooltip .tt-desc {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+/* Picker duplicate dimming */
+.picker-item-btn.picked {
+  opacity: 0.28;
+  filter: grayscale(0.85);
+}
+
+.picker-item-btn.picked:hover {
+  transform: none;
+  border-color: var(--danger);
+}
+
+/* Export modal */
+.export-steps {
+  margin: 0 0 14px;
+  padding-left: 20px;
+  color: var(--text-soft);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.export-json-preview {
+  max-height: 220px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-0);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--cyan);
+  margin: 0;
+}
+
+/* Full Runes & Shards */
+.rune-minors-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-0);
+  border: 1px solid var(--border-subtle);
+}
+
+.rune-minor-row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.rune-dot-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: var(--bg-2);
+  padding: 2px;
+  opacity: 0.48;
+  filter: grayscale(0.5);
+  transition: all 0.14s;
+}
+
+.rune-dot-btn img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.rune-dot-btn:hover {
+  opacity: 0.85;
+  filter: none;
+}
+
+.rune-dot-btn.active {
+  opacity: 1;
+  filter: none;
+  border-color: var(--gold);
+  box-shadow: 0 0 10px rgba(200, 170, 110, 0.35);
+}
+
+.shards-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shard-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.shard-btn {
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+/* 1-18 Skill Matrix */
+.skill-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 470px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-0);
+  border: 1px solid var(--border-subtle);
+}
+
+.skill-matrix-head,
+.skill-matrix-row {
+  display: grid;
+  grid-template-columns: 22px repeat(18, 1fr);
+  gap: 3px;
+  align-items: center;
+}
+
+.skill-matrix-head span {
+  font-size: 10px;
+  text-align: center;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.skill-key {
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.skill-q { color: #38bdf8; }
+.skill-w { color: #4ade80; }
+.skill-e { color: #fbbf24; }
+.skill-r { color: #d946ef; }
+
+.skill-cell {
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(20, 30, 48, 0.45);
+  color: transparent;
+  font-size: 10px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.skill-cell.on {
+  color: #070b13;
+  border-color: transparent;
+}
+
+.skill-bg-q { background: #38bdf8; }
+.skill-bg-w { background: #4ade80; }
+.skill-bg-e { background: #fbbf24; }
+.skill-bg-r { background: #d946ef; color: #fff !important; }
+
+.skill-matrix-readonly .skill-cell {
+  height: 19px;
+  font-size: 9px;
+}
+
+.extra-items-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Author links & Profile */
+.author-link {
+  color: var(--text-soft);
+  transition: color 0.15s;
+}
+
+.author-link:hover {
+  color: var(--gold-bright);
+  text-decoration: underline;
+  text-decoration-color: var(--gold);
+}
+
+.profile-avatar-lg {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 32px;
+  font-weight: 800;
+  background: linear-gradient(135deg, var(--troll), var(--troll-2));
+  border: 3px solid var(--gold);
+  color: #fff;
+  flex-shrink: 0;
+  box-shadow: 0 8px 26px rgba(217, 70, 239, 0.35);
+}
+
+/* Leaderboard */
+.ranked-card-wrap {
+  position: relative;
+}
+
+.rank-medal {
+  position: absolute;
+  top: -10px;
+  left: 14px;
+  z-index: 2;
+  padding: 2px 10px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 800;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-2);
+  color: var(--gold-bright);
+}
+
+.rank-1 { background: #eab308; color: #070b13; border-color: #fef08a; }
+.rank-2 { background: #cbd5e1; color: #070b13; border-color: #f1f5f9; }
+.rank-3 { background: #d97706; color: #fff; border-color: #fde68a; }
+.rank-shame { background: #7f1d1d; color: #fecaca; border-color: #ef4444; }
+
+/* Build Compare */
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.compare-table {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cmp-row {
+  display: grid;
+  grid-template-columns: 62px 1fr 150px 1fr 62px;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+}
+
+.cmp-val {
+  font-weight: 800;
+}
+
+.cmp-left { text-align: right; }
+.cmp-right { text-align: left; }
+
+.cmp-label {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.cmp-bar-wrap {
+  height: 10px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.12);
+  overflow: hidden;
+  display: flex;
+}
+
+.cmp-bar-wrap.left {
+  justify-content: flex-end;
+}
+
+.cmp-bar {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+@media (max-width: 780px) {
+  .compare-grid {
+    grid-template-columns: 1fr;
+  }
+  .cmp-row {
+    grid-template-columns: 48px 1fr 100px 1fr 48px;
+    gap: 6px;
+    font-size: 12px;
+  }
+}
+
 .footer-inner {
   max-width: 1380px;
   margin: 0 auto;

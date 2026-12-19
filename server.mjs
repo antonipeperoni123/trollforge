@@ -32,6 +32,8 @@ import {
   adminDeleteUser,
   adminListBuilds,
   adminListComments,
+  getPublicUserProfile,
+  getLeaderboard,
 } from './db.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -371,6 +373,22 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, result);
   }
 
+  // Public user profile & leaderboard
+  if (method === 'GET' && pathname === '/api/leaderboard') {
+    return sendJson(res, 200, getLeaderboard(user?.id ?? null));
+  }
+
+  const userProfileMatch = pathname.match(/^\/api\/users\/(.+)$/);
+  if (userProfileMatch && method === 'GET') {
+    let name = '';
+    try {
+      name = decodeURIComponent(userProfileMatch[1]);
+    } catch {
+      throw new AppError(400, 'Nieprawidłowy nick.');
+    }
+    return sendJson(res, 200, getPublicUserProfile(name, user?.id ?? null));
+  }
+
   // Admin panel API
   if (pathname.startsWith('/api/admin/')) {
     const adminUser = requireAdmin(user);
@@ -433,11 +451,82 @@ async function handleApi(req, res, url) {
   throw new AppError(404, 'Nie znaleziono zasobu API.');
 }
 
+function escapeHtmlAttr(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function serveOpenGraphBuild(res, buildId) {
+  const id = Number(buildId);
+  let build = null;
+  try {
+    build = getBuildById(id, null, false);
+  } catch {
+    build = null;
+  }
+
+  if (!build || build.status !== 'published') {
+    res.writeHead(302, { Location: `/#/build/${encodeURIComponent(buildId)}` });
+    res.end();
+    return;
+  }
+
+  const totalGames = Number(build.winCount || 0) + Number(build.lossCount || 0);
+  const wrPart =
+    totalGames > 0
+      ? ` • ${Math.round((build.winCount / totalGames) * 100)}% WR (${totalGames} gier)`
+      : '';
+  const guidePart = build.guide
+    ? ` — ${build.guide.replace(/\s+/g, ' ').slice(0, 140)}`
+    : '';
+  const ogTitle = `${build.title} — ${build.championId} (${build.lane}) | TrollForge`;
+  const ogDesc = `${'🔥'.repeat(build.trollLevel)} Troll ${build.trollLevel}/5 • Autor: ${build.authorName}${build.authorTag}${wrPart}${guidePart}`;
+  const ogImage = `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${encodeURIComponent(build.championId)}_0.jpg`;
+  const targetHash = `/#/build/${build.id}`;
+
+  const html = `<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtmlAttr(ogTitle)}</title>
+  <meta name="theme-color" content="#D946EF" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="TrollForge" />
+  <meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />
+  <meta property="og:description" content="${escapeHtmlAttr(ogDesc)}" />
+  <meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtmlAttr(ogTitle)}" />
+  <meta name="twitter:description" content="${escapeHtmlAttr(ogDesc)}" />
+  <meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />
+  <meta http-equiv="refresh" content="0;url=${targetHash}" />
+</head>
+<body style="background:#070b13;color:#f0e6d2;font-family:system-ui,sans-serif;padding:40px;text-align:center;">
+  <p>Przekierowanie do builda <a href="${targetHash}" style="color:#d946ef;">${escapeHtmlAttr(build.title)}</a>...</p>
+  <script>location.replace(${JSON.stringify(targetHash)});</script>
+</body>
+</html>`;
+
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'public, max-age=120',
+    ...SECURITY_HEADERS,
+  });
+  res.end(html);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const ogMatch = url.pathname.match(/^\/b\/(\d+)\/?$/);
     if (url.pathname.startsWith('/api/')) {
       await handleApi(req, res, url);
+    } else if (ogMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      serveOpenGraphBuild(res, ogMatch[1]);
     } else if (req.method === 'GET' || req.method === 'HEAD') {
       serveStatic(req, res, url.pathname);
     } else {

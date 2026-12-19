@@ -20,11 +20,10 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
         return `<div class="item-slot-mini" title="Pusty slot ${idx + 1}">·</div>`;
       }
       const item = getItem(itemId);
-      const itemTitle = item ? `${item.name} (${item.gold} zł)` : `Przedmiot #${itemId}`;
       const imgTag = item
         ? `<img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.name)}" loading="lazy" onerror="this.style.display='none'; this.parentElement.textContent='#${escapeHtml(itemId)}';" />`
         : `#${escapeHtml(itemId)}`;
-      return `<div class="item-slot-mini" title="${escapeHtml(itemTitle)}">${imgTag}</div>`;
+      return `<div class="item-slot-mini" ${item ? `data-tt-item="${escapeHtml(item.id)}"` : ''}>${imgTag}</div>`;
     })
     .join('');
 
@@ -37,22 +36,22 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
     <div class="runes-spells-mini">
       ${
         keystone
-          ? `<img class="rune-mini" src="${escapeHtml(keystone.iconUrl)}" alt="${escapeHtml(keystone.name)}" title="Runa kluczowa: ${escapeHtml(keystone.name)}" />`
+          ? `<img class="rune-mini" src="${escapeHtml(keystone.iconUrl)}" alt="${escapeHtml(keystone.name)}" data-tt-rune="${keystone.id}" />`
           : ''
       }
       ${
         secTree
-          ? `<img class="rune-mini" style="width:24px;height:24px;" src="${escapeHtml(secTree.iconUrl)}" alt="${escapeHtml(secTree.name)}" title="Drugorzędna: ${escapeHtml(secTree.name)}" />`
+          ? `<img class="rune-mini" style="width:24px;height:24px;" src="${escapeHtml(secTree.iconUrl)}" alt="${escapeHtml(secTree.name)}" data-tt-tree="${secTree.id}" />`
           : ''
       }
       ${
         spell1
-          ? `<img class="spell-mini" src="${escapeHtml(spell1.iconUrl)}" alt="${escapeHtml(spell1.name)}" title="${escapeHtml(spell1.name)}" />`
+          ? `<img class="spell-mini" src="${escapeHtml(spell1.iconUrl)}" alt="${escapeHtml(spell1.name)}" data-tt-spell="${escapeHtml(spell1.id)}" />`
           : ''
       }
       ${
         spell2
-          ? `<img class="spell-mini" src="${escapeHtml(spell2.iconUrl)}" alt="${escapeHtml(spell2.name)}" title="${escapeHtml(spell2.name)}" />`
+          ? `<img class="spell-mini" src="${escapeHtml(spell2.iconUrl)}" alt="${escapeHtml(spell2.name)}" data-tt-spell="${escapeHtml(spell2.id)}" />`
           : ''
       }
     </div>
@@ -122,9 +121,9 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
       ${tagsHtml}
 
       <div class="build-card-footer">
-        <div class="author-info">
+        <a href="#/user/${encodeURIComponent(build.authorName)}" class="author-info author-link">
           ${escapeHtml(build.authorName)} <span class="tag">${escapeHtml(build.authorTag || '')}</span>
-        </div>
+        </a>
         <div class="card-stats-actions">
           ${
             build.status === 'published'
