@@ -154,3 +154,17 @@ docker compose exec app node scripts/set-admin.mjs "twojlogin#tag" "TwojeMocneHa
 ```
 
 (Nie wpisuj prawdziwego hasła do publicznego repozytorium GitHub — plik `.env` jest już w `.gitignore`.)
+
+## Automatyczny codzienny backup bazy SQLite (Azure VM)
+
+Skrypt [scripts/backup-azure.sh](scripts/backup-azure.sh) wykonuje bezpieczny online backup (`VACUUM INTO`) w trybie WAL bez zatrzymywania strony i automatycznie usuwa kopie starsze niż 7 dni.
+
+Uruchom raz na serwerze Azure:
+
+```bash
+chmod +x ~/trollforge/scripts/backup-azure.sh
+~/trollforge/scripts/backup-azure.sh
+(crontab -l 2>/dev/null; echo "0 4 * * * /home/azureuser/trollforge/scripts/backup-azure.sh >> /home/azureuser/backups/backup.log 2>&1") | crontab -
+```
+
+Kopie zapisują się codziennie o 04:00 w katalogu `~/backups/`.

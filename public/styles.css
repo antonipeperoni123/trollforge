@@ -2090,6 +2090,119 @@ img {
   }
 }
 
+/* Featured Builds */
+.build-card-featured {
+  border-color: rgba(250, 204, 21, 0.72);
+  box-shadow: 0 0 24px rgba(250, 204, 21, 0.14);
+}
+
+.featured-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(250, 204, 21, 0.2);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  white-space: nowrap;
+}
+
+/* LoL Reactions */
+.reactions-mini-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reactions-detail-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.react-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(20, 30, 48, 0.65);
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 700;
+  transition: all 0.14s;
+}
+
+.react-btn:hover {
+  border-color: var(--gold);
+  color: var(--gold-bright);
+}
+
+.react-btn.active {
+  background: rgba(200, 170, 110, 0.22);
+  border-color: var(--gold);
+  color: var(--gold-bright);
+}
+
+.react-btn.react-lg {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+/* Team Roulette 5v5 */
+.team5-players-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.team5-player-input {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.team5-player-input label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--gold);
+}
+
+.team5-player-input .input {
+  width: 100%;
+}
+
+.team5-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.team5-card {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+  padding: 16px;
+}
+
+.team5-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .footer-inner {
   max-width: 1380px;
   margin: 0 auto;
@@ -2110,26 +2223,28 @@ img {
 /* Responsive */
 @media (max-width: 1280px) {
   .nav-inner {
-    gap: 12px;
-    padding: 0 14px;
+    gap: 8px;
+    padding: 0 12px;
+  }
+  .brand-title {
+    font-size: 16px;
+  }
+  .nav-links {
+    gap: 3px;
   }
   .nav-link {
-    padding: 7px 9px;
-    font-size: 13px;
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+  .nav-actions {
+    gap: 6px;
   }
   .user-pill .user-tag {
     display: none;
   }
 }
 
-@media (max-width: 960px) {
-  .editor-grid,
-  .detail-grid {
-    grid-template-columns: 1fr;
-  }
-  .builds-grid {
-    grid-template-columns: 1fr;
-  }
+@media (max-width: 1080px) {
   .nav-inner {
     height: auto;
     padding: 10px 14px;
@@ -2144,6 +2259,16 @@ img {
   }
   .nav-actions {
     margin-left: auto;
+  }
+}
+
+@media (max-width: 960px) {
+  .editor-grid,
+  .detail-grid {
+    grid-template-columns: 1fr;
+  }
+  .builds-grid {
+    grid-template-columns: 1fr;
   }
 }
 

@@ -87,8 +87,27 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
       ? `<span class="wr-pill ${wrPct >= 50 ? 'good' : 'bad'}" title="Winrate społeczności: ${wins} wygranych / ${losses} przegranych">${wrPct}% WR (${totalGames})</span>`
       : '';
 
+  const reactions = build.reactions || { ping: 0, iq: 0, report: 0 };
+  const myReacts = new Set(build.myReactions || []);
+  const reactionsHtml =
+    build.status === 'published'
+      ? `
+      <div class="reactions-mini-row" data-react-group="${build.id}">
+        <button type="button" class="react-btn ${myReacts.has('ping') ? 'active' : ''}" data-action="react" data-id="${build.id}" data-kind="ping" title="Missing Ping ?">
+          ❓ <span data-react-count="ping">${reactions.ping || 0}</span>
+        </button>
+        <button type="button" class="react-btn ${myReacts.has('iq') ? 'active' : ''}" data-action="react" data-id="${build.id}" data-kind="iq" title="200 IQ">
+          🧠 <span data-react-count="iq">${reactions.iq || 0}</span>
+        </button>
+        <button type="button" class="react-btn ${myReacts.has('report') ? 'active' : ''}" data-action="react" data-id="${build.id}" data-kind="report" title="Report x9">
+          💀 <span data-react-count="report">${reactions.report || 0}</span>
+        </button>
+      </div>
+    `
+      : '';
+
   return `
-    <article class="build-card ${build.status === 'draft' ? 'build-card-draft' : ''}" data-build-card="${build.id}">
+    <article class="build-card ${build.status === 'draft' ? 'build-card-draft' : ''} ${build.isFeatured ? 'build-card-featured' : ''}" data-build-card="${build.id}">
       <div class="build-card-header">
         <a href="#/champion/${encodeURIComponent(build.championId)}" title="${escapeHtml(champName)}">
           ${
@@ -100,6 +119,7 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
         <div class="build-header-info">
           <a href="#/build/${build.id}" class="build-card-title">${escapeHtml(build.title)}</a>
           <div class="build-meta-row">
+            ${build.isFeatured ? `<span class="featured-badge">👑 Polecane</span>` : ''}
             <strong>${escapeHtml(champName)}</strong>
             <span class="lane-badge">${escapeHtml(build.lane)}</span>
             ${wrHtml}
@@ -119,6 +139,7 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
       </div>
 
       ${tagsHtml}
+      ${reactionsHtml}
 
       <div class="build-card-footer">
         <a href="#/user/${encodeURIComponent(build.authorName)}" class="author-info author-link">

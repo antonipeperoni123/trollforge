@@ -22,23 +22,27 @@ export async function renderAdminView(container, ctx) {
   let buildSearch = '';
   let buildStatusFilter = '';
   let commentSearch = '';
+  let reportFilter = 'open';
   let overview = null;
   let users = [];
   let builds = [];
   let comments = [];
+  let reports = [];
   let showCreateUserForm = false;
 
   async function loadAll() {
-    const [ovRes, uRes, bRes, cRes] = await Promise.all([
+    const [ovRes, uRes, bRes, cRes, rRes] = await Promise.all([
       api.adminOverview(),
       api.adminGetUsers(userSearch),
       api.adminGetBuilds({ search: buildSearch, status: buildStatusFilter }),
       api.adminGetComments(commentSearch),
+      api.adminGetReports(reportFilter),
     ]);
     overview = ovRes.overview;
     users = uRes.users || [];
     builds = bRes.builds || [];
     comments = cRes.comments || [];
+    reports = rRes.reports || [];
   }
 
   async function refreshUsersOnly() {
@@ -62,6 +66,12 @@ export async function renderAdminView(container, ctx) {
     comments = cRes.comments || [];
   }
 
+  async function refreshReportsOnly() {
+    const [ovRes, rRes] = await Promise.all([api.adminOverview(), api.adminGetReports(reportFilter)]);
+    overview = ovRes.overview;
+    reports = rRes.reports || [];
+  }
+
   function renderStats() {
     if (!overview) return '';
     return `
@@ -79,16 +89,16 @@ export async function renderAdminView(container, ctx) {
           <div class="stat-label">Opublikowane</div>
         </div>
         <div class="stat-box">
-          <div class="stat-value" style="color: var(--troll);">${overview.draftBuilds}</div>
-          <div class="stat-label">Szkice prywatne</div>
+          <div class="stat-value" style="color: var(--gold);">${overview.featuredBuilds || 0}</div>
+          <div class="stat-label">👑 Polecane</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" style="color: ${overview.openReports > 0 ? 'var(--danger)' : 'var(--text-muted)'};">${overview.openReports || 0}</div>
+          <div class="stat-label">🚩 Zgłoszenia</div>
         </div>
         <div class="stat-box">
           <div class="stat-value">${overview.totalComments}</div>
           <div class="stat-label">Komentarze</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-value" style="color: var(--gold);">${overview.totalVotes}</div>
-          <div class="stat-label">Głosy (+1 Troll)</div>
         </div>
       </div>
     `;
@@ -156,7 +166,7 @@ export async function renderAdminView(container, ctx) {
                       return `
                         <tr>
                           <td>
-                            <strong style="color:var(--gold-bright);">${escapeHtml(u.username)}</strong>
+                            <a href="#/user/${encodeURIComponent(u.username)}" class="author-link"><strong style="color:var(--gold-bright);">${escapeHtml(u.username)}</strong></a>
                             <span style="color:var(--text-muted);font-size:12px;">${escapeHtml(u.riotTag)}</span>
                             ${isSelf ? `<span class="lane-badge" style="margin-left:6px;">TY</span>` : ''}
                           </td>
@@ -252,7 +262,7 @@ export async function renderAdminView(container, ctx) {
                               ${champ ? `<img src="${escapeHtml(champ.iconUrl)}" alt="" style="width:34px;height:34px;border-radius:7px;border:1px solid var(--gold);" />` : ''}
                               <div>
                                 <a href="#/build/${b.id}" style="font-weight:700;color:var(--gold-bright);">${escapeHtml(b.title)}</a>
-                                <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(champ?.name || b.championId)} • ${escapeHtml(b.lane)}</div>
+                                <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(champ?.name || b.championId)} • ${escapeHtml(b.lane)} ${b.isFeatured ? '• <span style="color:#facc15;font-weight:800;">👑 Polecane</span>' : ''}</div>
                               </div>
                             </div>
                           </td>
@@ -262,8 +272,13 @@ export async function renderAdminView(container, ctx) {
                           <td>▲ ${b.voteCount} / 💬 ${b.commentCount}</td>
                           <td>
                             <div class="toolbar-group" style="gap:5px;">
+                              ${
+                                b.status === 'published'
+                                  ? `<button type="button" class="btn ${b.isFeatured ? 'btn-gold' : 'btn-outline'} btn-xs" data-adm-feat="${b.id}" data-next-feat="${b.isFeatured ? '0' : '1'}">${b.isFeatured ? '👑 Odepnij' : '👑 Poleć'}</button>`
+                                  : ''
+                              }
                               <button type="button" class="btn ${b.status === 'draft' ? 'btn-success' : 'btn-ghost'} btn-xs" data-adm-bstatus="${b.id}" data-next-status="${b.status === 'draft' ? 'published' : 'draft'}">
-                                ${b.status === 'draft' ? 'Opublikuj' : 'Ukryj (Szkic)'}
+                                ${b.status === 'draft' ? 'Opublikuj' : 'Ukryj'}
                               </button>
                               <button type="button" class="btn btn-danger btn-xs" data-adm-del-build="${b.id}" data-btitle="${escapeHtml(b.title)}">Usuń</button>
                             </div>
@@ -322,11 +337,81 @@ export async function renderAdminView(container, ctx) {
     `;
   }
 
+  function renderReportsTab() {
+    return `
+      <div class="toolbar" style="margin-bottom:14px;">
+        <div class="toolbar-group">
+          <button type="button" class="pill-btn ${reportFilter === 'open' ? 'active' : ''}" data-rep-filter="open">Otwarte</button>
+          <button type="button" class="pill-btn ${reportFilter === 'all' ? 'active' : ''}" data-rep-filter="all">Wszystkie</button>
+        </div>
+        <span style="font-size:13px;color:var(--text-muted);">Zgłoszeń: ${reports.length}</span>
+      </div>
+
+      <div class="admin-table-wrap">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>Zgłaszający</th>
+              <th>Cel</th>
+              <th>Powód</th>
+              <th>Status</th>
+              <th>Data</th>
+              <th>Akcje</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              reports.length
+                ? reports
+                    .map((r) => {
+                      const t = r.target;
+                      const targetHtml = !t || !t.exists
+                        ? `<span style="color:var(--text-muted);font-style:italic;">Usunięty element</span>`
+                        : r.targetType === 'build'
+                          ? `<a href="#/build/${t.buildId}" style="color:var(--gold-bright);font-weight:700;">Build: ${escapeHtml(t.title)}</a><div style="font-size:11px;color:var(--text-muted);">Autor: ${escapeHtml(t.authorName)}</div>`
+                          : `<a href="#/build/${t.buildId}" style="color:var(--cyan);font-weight:600;">Komentarz na „${escapeHtml(t.buildTitle)}”</a><div style="font-size:12px;color:var(--text-soft);max-width:260px;">„${escapeHtml(t.body.slice(0, 110))}” — ${escapeHtml(t.authorName)}</div>`;
+                      const statusClass = r.status === 'open' ? 'status-banned' : r.status === 'resolved' ? 'published' : 'draft';
+                      const statusLabel = r.status === 'open' ? 'Otwarte' : r.status === 'resolved' ? 'Rozwiązane' : 'Odrzucone';
+                      return `
+                        <tr>
+                          <td><strong>${escapeHtml(r.reporterName)}</strong> <span style="color:var(--text-muted);font-size:11px;">${escapeHtml(r.reporterTag)}</span></td>
+                          <td>${targetHtml}</td>
+                          <td style="max-width:260px;white-space:normal;">${escapeHtml(r.reason)}</td>
+                          <td><span class="status-badge ${statusClass}">${statusLabel}</span></td>
+                          <td style="font-size:12px;color:var(--text-muted);">${formatDatePl(r.createdAt)}</td>
+                          <td>
+                            <div class="toolbar-group" style="gap:5px;">
+                              ${
+                                t?.exists && r.status === 'open'
+                                  ? `<button type="button" class="btn btn-danger btn-xs" data-adm-rep-deltarget="${r.id}" data-ttype="${r.targetType}" data-tid="${r.targetId}">Usuń treść</button>`
+                                  : ''
+                              }
+                              ${
+                                r.status === 'open'
+                                  ? `<button type="button" class="btn btn-success btn-xs" data-adm-rep-st="${r.id}" data-next-st="resolved">Rozwiązane</button>
+                                     <button type="button" class="btn btn-ghost btn-xs" data-adm-rep-st="${r.id}" data-next-st="dismissed">Odrzuć</button>`
+                                  : `<button type="button" class="btn btn-ghost btn-xs" data-adm-rep-rm="${r.id}">Usuń wpis</button>`
+                              }
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    })
+                    .join('')
+                : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:24px;">Brak zgłoszeń w tej kategorii.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
   function render() {
     let tabContent = '';
     if (activeTab === 'users') tabContent = renderUsersTab();
     else if (activeTab === 'builds') tabContent = renderBuildsTab();
-    else tabContent = renderCommentsTab();
+    else if (activeTab === 'comments') tabContent = renderCommentsTab();
+    else tabContent = renderReportsTab();
 
     container.innerHTML = `
       <section class="hero-card">
@@ -336,7 +421,7 @@ export async function renderAdminView(container, ctx) {
             <h1 class="hero-title">Panel Admina</h1>
             <p class="hero-subtitle">
               Zalogowano jako <strong>${escapeHtml(state.user.username)}${escapeHtml(state.user.riotTag)}</strong>.
-              Zarządzaj kontami, rolami, banami, buildami i komentarzami.
+              Zarządzaj kontami, polecanymi buildami, zgłoszeniami i komentarzami.
             </p>
           </div>
           <button type="button" class="btn btn-outline btn-sm" id="btn-adm-refresh">↻ Odśwież</button>
@@ -356,12 +441,14 @@ export async function renderAdminView(container, ctx) {
         <button type="button" class="tab-btn ${activeTab === 'comments' ? 'active' : ''}" data-adm-tab="comments">
           Moderacja komentarzy <span class="tab-count">${overview?.totalComments ?? comments.length}</span>
         </button>
+        <button type="button" class="tab-btn ${activeTab === 'reports' ? 'active' : ''}" data-adm-tab="reports">
+          🚩 Zgłoszenia <span class="tab-count" style="${(overview?.openReports || 0) > 0 ? 'background:rgba(239,68,68,0.45);color:#fff;' : ''}">${overview?.openReports || 0}</span>
+        </button>
       </div>
 
       ${tabContent}
     `;
 
-    // Global tab / refresh handlers
     container.querySelector('#btn-adm-refresh')?.addEventListener('click', async () => {
       await loadAll();
       render();
@@ -508,6 +595,24 @@ export async function renderAdminView(container, ctx) {
       render();
     });
 
+    container.querySelectorAll('[data-adm-feat]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const bid = Number(btn.dataset.admFeat);
+        const nextFeat = btn.dataset.nextFeat === '1';
+        try {
+          await api.adminSetFeatured(bid, nextFeat);
+          await refreshBuildsOnly();
+          showToast(
+            nextFeat ? '👑 Build przypięty jako Polecany!' : 'Build odpięty z Polecanych.',
+            'success'
+          );
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
     container.querySelectorAll('[data-adm-bstatus]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const bid = Number(btn.dataset.admBstatus);
@@ -567,6 +672,67 @@ export async function renderAdminView(container, ctx) {
           await api.deleteComment(cid);
           await refreshCommentsOnly();
           showToast('Komentarz usunięty.', 'info');
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    // Reports tab handlers
+    container.querySelectorAll('[data-rep-filter]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        reportFilter = btn.dataset.repFilter;
+        await refreshReportsOnly();
+        render();
+      });
+    });
+
+    container.querySelectorAll('[data-adm-rep-st]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const rid = Number(btn.dataset.admRepSt);
+        const nextSt = btn.dataset.nextSt;
+        try {
+          await api.adminUpdateReport(rid, nextSt);
+          await refreshReportsOnly();
+          showToast(nextSt === 'resolved' ? 'Zgłoszenie rozwiązane.' : 'Zgłoszenie odrzucone.', 'success');
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-adm-rep-rm]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const rid = Number(btn.dataset.admRepRm);
+        try {
+          await api.adminDeleteReport(rid);
+          await refreshReportsOnly();
+          showToast('Wpis usunięty.', 'info');
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-adm-rep-deltarget]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const rid = Number(btn.dataset.admRepDeltarget);
+        const ttype = btn.dataset.ttype;
+        const tid = Number(btn.dataset.tid);
+        if (!confirm(`Usunąć zgłoszony ${ttype === 'build' ? 'build' : 'komentarz'} i zamknąć zgłoszenie?`)) return;
+        try {
+          if (ttype === 'build') {
+            await api.deleteBuild(tid);
+            await ctx.refreshStats();
+          } else {
+            await api.deleteComment(tid);
+          }
+          await api.adminUpdateReport(rid, 'resolved');
+          await loadAll();
+          showToast('Treść usunięta, zgłoszenie zamknięte.', 'success');
           render();
         } catch (err) {
           showToast(err.message, 'error');

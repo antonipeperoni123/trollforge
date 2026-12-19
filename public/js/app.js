@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { loadGameData } from './ddragon.js';
 import { escapeHtml, navigate, parseRoute, state } from './state.js';
 import { openAuthModal } from './components/authModal.js';
+import { openAccountModal } from './components/accountModal.js';
 import { openBuildEditor } from './components/buildEditor.js';
 import { showToast } from './components/toast.js';
 import { renderChampionsView } from './views/champions.js';
@@ -70,8 +71,17 @@ function renderAuthWidget() {
         <span class="user-tag">${escapeHtml(state.user.riotTag)}</span>
         ${state.user.isAdmin ? `<span class="admin-badge">ADMIN</span>` : ''}
       </a>
+      <button type="button" class="btn btn-ghost btn-xs" id="btn-account-settings" title="Ustawienia konta (tag i hasło)">⚙</button>
       <button type="button" class="btn btn-ghost btn-xs" id="btn-logout">Wyloguj</button>
     `;
+    authWidgetEl.querySelector('#btn-account-settings')?.addEventListener('click', () => {
+      openAccountModal({
+        onUpdated: () => {
+          renderAuthWidget();
+          renderCurrentRoute();
+        },
+      });
+    });
     authWidgetEl.querySelector('#btn-logout')?.addEventListener('click', async () => {
       try {
         await api.logout();
@@ -215,6 +225,29 @@ mainEl?.addEventListener('click', async (e) => {
       btn.classList.toggle('voted', res.hasVoted);
       const countSpan = btn.querySelector(`[data-vote-count="${id}"]`);
       if (countSpan) countSpan.textContent = String(res.voteCount);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+    return;
+  }
+
+  if (action === 'react') {
+    if (!state.user) return openLogin('login');
+    const kind = btn.dataset.kind;
+    try {
+      const res = await api.toggleReaction(id, kind);
+      const group = btn.closest('[data-react-group]');
+      if (group) {
+        const mySet = new Set(res.myReactions || []);
+        for (const k of ['ping', 'iq', 'report']) {
+          const b = group.querySelector(`[data-kind="${k}"]`);
+          if (b) {
+            b.classList.toggle('active', mySet.has(k));
+            const sp = b.querySelector(`[data-react-count="${k}"]`);
+            if (sp) sp.textContent = String(res.reactions?.[k] ?? 0);
+          }
+        }
+      }
     } catch (err) {
       showToast(err.message, 'error');
     }

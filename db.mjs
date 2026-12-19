@@ -86,10 +86,30 @@ db.exec(`
     PRIMARY KEY (user_id, build_id)
   );
 
+  CREATE TABLE IF NOT EXISTS reactions (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    build_id INTEGER NOT NULL REFERENCES builds(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('ping', 'iq', 'report')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, build_id, kind)
+  );
+
+  CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target_type TEXT NOT NULL CHECK(target_type IN ('build', 'comment')),
+    target_id INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'resolved', 'dismissed')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE INDEX IF NOT EXISTS idx_builds_champ_status ON builds(champion_id, status);
   CREATE INDEX IF NOT EXISTS idx_builds_author ON builds(author_id);
   CREATE INDEX IF NOT EXISTS idx_comments_build ON comments(build_id);
   CREATE INDEX IF NOT EXISTS idx_match_reports_build ON match_reports(build_id);
+  CREATE INDEX IF NOT EXISTS idx_reactions_build ON reactions(build_id);
+  CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
 `);
 
 // Non-destructive migrations for existing databases
@@ -127,6 +147,9 @@ db.exec(`
   }
   if (!buildCols.has('skill_levels_json')) {
     db.exec(`ALTER TABLE builds ADD COLUMN skill_levels_json TEXT NOT NULL DEFAULT '[]'`);
+  }
+  if (!buildCols.has('is_featured')) {
+    db.exec(`ALTER TABLE builds ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0`);
   }
 }
 
@@ -412,6 +435,17 @@ function formatBuildRow(row) {
     winCount: Number(row.win_count ?? 0),
     lossCount: Number(row.loss_count ?? 0),
     myMatchResult: row.my_match_result || null,
+    isFeatured: Boolean(row.is_featured),
+    reactions: {
+      ping: Number(row.react_ping ?? 0),
+      iq: Number(row.react_iq ?? 0),
+      report: Number(row.react_report ?? 0),
+    },
+    myReactions: [
+      ...(row.my_react_ping ? ['ping'] : []),
+      ...(row.my_react_iq ? ['iq'] : []),
+      ...(row.my_react_report ? ['report'] : []),
+    ],
   };
 }
 
@@ -559,6 +593,18 @@ const BASE_BUILD_SELECT = `
     CASE WHEN :viewerId IS NOT NULL THEN (
       SELECT mr2.result FROM match_reports mr2 WHERE mr2.build_id = b.id AND mr2.user_id = :viewerId
     ) ELSE NULL END AS my_match_result,
+    (SELECT COUNT(*) FROM reactions r WHERE r.build_id = b.id AND r.kind = 'ping') AS react_ping,
+    (SELECT COUNT(*) FROM reactions r WHERE r.build_id = b.id AND r.kind = 'iq') AS react_iq,
+    (SELECT COUNT(*) FROM reactions r WHERE r.build_id = b.id AND r.kind = 'report') AS react_report,
+    CASE WHEN :viewerId IS NOT NULL AND EXISTS (
+      SELECT 1 FROM reactions r2 WHERE r2.build_id = b.id AND r2.user_id = :viewerId AND r2.kind = 'ping'
+    ) THEN 1 ELSE 0 END AS my_react_ping,
+    CASE WHEN :viewerId IS NOT NULL AND EXISTS (
+      SELECT 1 FROM reactions r2 WHERE r2.build_id = b.id AND r2.user_id = :viewerId AND r2.kind = 'iq'
+    ) THEN 1 ELSE 0 END AS my_react_iq,
+    CASE WHEN :viewerId IS NOT NULL AND EXISTS (
+      SELECT 1 FROM reactions r2 WHERE r2.build_id = b.id AND r2.user_id = :viewerId AND r2.kind = 'report'
+    ) THEN 1 ELSE 0 END AS my_react_report,
     CASE WHEN :viewerId IS NOT NULL AND EXISTS (
       SELECT 1 FROM votes v2 WHERE v2.build_id = b.id AND v2.user_id = :viewerId
     ) THEN 1 ELSE 0 END AS has_voted,
@@ -615,7 +661,7 @@ export function listPublishedBuilds({
     orderBy = `b.troll_level DESC, vote_count DESC, b.id DESC`;
   }
 
-  const sql = `${BASE_BUILD_SELECT} WHERE ${where.join(' AND ')} ORDER BY ${orderBy}`;
+  const sql = `${BASE_BUILD_SELECT} WHERE ${where.join(' AND ')} ORDER BY b.is_featured DESC, ${orderBy}`;
   const rows = db.prepare(sql).all(params);
   return rows.map(formatBuildRow);
 }
@@ -975,13 +1021,15 @@ export function getAdminOverview() {
       `SELECT
         COUNT(*) AS total_builds,
         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS published_builds,
-        SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draft_builds
+        SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draft_builds,
+        SUM(CASE WHEN is_featured = 1 THEN 1 ELSE 0 END) AS featured_builds
        FROM builds`
     )
     .get();
   const cRow = db.prepare(`SELECT COUNT(*) AS cnt FROM comments`).get();
   const vRow = db.prepare(`SELECT COUNT(*) AS cnt FROM votes`).get();
   const mRow = db.prepare(`SELECT COUNT(*) AS cnt FROM match_reports`).get();
+  const rRow = db.prepare(`SELECT COUNT(*) AS cnt FROM reports WHERE status = 'open'`).get();
 
   return {
     totalUsers: Number(uRow.total_users || 0),
@@ -990,9 +1038,11 @@ export function getAdminOverview() {
     totalBuilds: Number(bRow.total_builds || 0),
     publishedBuilds: Number(bRow.published_builds || 0),
     draftBuilds: Number(bRow.draft_builds || 0),
+    featuredBuilds: Number(bRow.featured_builds || 0),
     totalComments: Number(cRow.cnt || 0),
     totalVotes: Number(vRow.cnt || 0),
     totalMatches: Number(mRow.cnt || 0),
+    openReports: Number(rRow.cnt || 0),
   };
 }
 
@@ -1594,6 +1644,258 @@ export function getLeaderboard(viewerUserId = null) {
   return { topBuilds, hallOfShame, topCreators, topChampions };
 }
 
+/* ---------- Reactions, Reports, Featured & Account Settings ---------- */
+
+const VALID_REACTIONS = new Set(['ping', 'iq', 'report']);
+
+export function toggleReaction(userId, buildId, kind) {
+  const uid = Number(userId);
+  const id = Number(buildId);
+  const k = String(kind || '').trim().toLowerCase();
+  if (!VALID_REACTIONS.has(k)) {
+    throw new AppError(400, 'Nieprawidłowy rodzaj reakcji.');
+  }
+  const build = db.prepare(`SELECT id, status FROM builds WHERE id = ?`).get(id);
+  if (!build) throw new AppError(404, 'Nie znaleziono builda.');
+  if (build.status !== 'published') {
+    throw new AppError(403, 'Nie można reagować na prywatny szkic.');
+  }
+
+  const existing = db
+    .prepare(`SELECT 1 FROM reactions WHERE user_id = ? AND build_id = ? AND kind = ?`)
+    .get(uid, id, k);
+
+  if (existing) {
+    db.prepare(`DELETE FROM reactions WHERE user_id = ? AND build_id = ? AND kind = ?`).run(uid, id, k);
+  } else {
+    db.prepare(`INSERT INTO reactions (user_id, build_id, kind) VALUES (?, ?, ?)`).run(uid, id, k);
+  }
+
+  const counts = db
+    .prepare(
+      `SELECT
+        SUM(CASE WHEN kind = 'ping' THEN 1 ELSE 0 END) AS ping,
+        SUM(CASE WHEN kind = 'iq' THEN 1 ELSE 0 END) AS iq,
+        SUM(CASE WHEN kind = 'report' THEN 1 ELSE 0 END) AS report
+       FROM reactions WHERE build_id = ?`
+    )
+    .get(id);
+  const mine = db
+    .prepare(`SELECT kind FROM reactions WHERE build_id = ? AND user_id = ?`)
+    .all(id, uid)
+    .map((r) => r.kind);
+
+  return {
+    reactions: {
+      ping: Number(counts.ping || 0),
+      iq: Number(counts.iq || 0),
+      report: Number(counts.report || 0),
+    },
+    myReactions: mine,
+  };
+}
+
+export function adminSetBuildFeatured(buildId, isFeatured) {
+  const id = Number(buildId);
+  const existing = db.prepare(`SELECT id FROM builds WHERE id = ?`).get(id);
+  if (!existing) throw new AppError(404, 'Nie znaleziono builda.');
+  db.prepare(`UPDATE builds SET is_featured = ?, updated_at = datetime('now') WHERE id = ?`).run(
+    isFeatured ? 1 : 0,
+    id
+  );
+  return getBuildById(id, null, true);
+}
+
+export function createReport(userId, { targetType, targetId, reason }) {
+  const uid = Number(userId);
+  const type = String(targetType || '').trim().toLowerCase();
+  const tid = Number(targetId);
+  const text = String(reason || '').trim().slice(0, 300);
+
+  if (type !== 'build' && type !== 'comment') {
+    throw new AppError(400, 'Nieprawidłowy cel zgłoszenia.');
+  }
+  if (!Number.isInteger(tid) || tid <= 0) {
+    throw new AppError(400, 'Nieprawidłowe ID zgłoszonego elementu.');
+  }
+  if (text.length < 3) {
+    throw new AppError(400, 'Podaj krótki powód zgłoszenia (min. 3 znaki).');
+  }
+
+  if (type === 'build') {
+    const b = db.prepare(`SELECT id FROM builds WHERE id = ?`).get(tid);
+    if (!b) throw new AppError(404, 'Nie znaleziono builda.');
+  } else {
+    const c = db.prepare(`SELECT id FROM comments WHERE id = ?`).get(tid);
+    if (!c) throw new AppError(404, 'Nie znaleziono komentarza.');
+  }
+
+  const dup = db
+    .prepare(
+      `SELECT id FROM reports WHERE reporter_id = ? AND target_type = ? AND target_id = ? AND status = 'open'`
+    )
+    .get(uid, type, tid);
+  if (dup) {
+    throw new AppError(409, 'Już zgłosiłeś ten element — czeka na rozpatrzenie przez admina.');
+  }
+
+  const info = db
+    .prepare(`INSERT INTO reports (reporter_id, target_type, target_id, reason) VALUES (?, ?, ?, ?)`)
+    .run(uid, type, tid, text);
+  return { id: Number(info.lastInsertRowid), status: 'open' };
+}
+
+export function adminListReports(status = 'open') {
+  const where = status === 'all' ? '' : `WHERE r.status = 'open'`;
+  const rows = db
+    .prepare(
+      `SELECT
+        r.id, r.reporter_id, r.target_type, r.target_id, r.reason, r.status, r.created_at,
+        u.username AS reporter_name, u.riot_tag AS reporter_tag
+       FROM reports r
+       JOIN users u ON u.id = r.reporter_id
+       ${where}
+       ORDER BY (CASE WHEN r.status = 'open' THEN 0 ELSE 1 END), r.created_at DESC, r.id DESC`
+    )
+    .all();
+
+  return rows.map((r) => {
+    let targetSummary = null;
+    if (r.target_type === 'build') {
+      const b = db
+        .prepare(
+          `SELECT b.id, b.title, b.champion_id, b.status, u.username AS author_name
+           FROM builds b JOIN users u ON u.id = b.author_id WHERE b.id = ?`
+        )
+        .get(Number(r.target_id));
+      if (b) {
+        targetSummary = {
+          exists: true,
+          buildId: Number(b.id),
+          title: b.title,
+          championId: b.champion_id,
+          authorName: b.author_name,
+          buildStatus: b.status,
+        };
+      } else {
+        targetSummary = { exists: false };
+      }
+    } else {
+      const c = db
+        .prepare(
+          `SELECT c.id, c.build_id, c.body, u.username AS author_name, b.title AS build_title
+           FROM comments c
+           JOIN users u ON u.id = c.author_id
+           JOIN builds b ON b.id = c.build_id
+           WHERE c.id = ?`
+        )
+        .get(Number(r.target_id));
+      if (c) {
+        targetSummary = {
+          exists: true,
+          commentId: Number(c.id),
+          buildId: Number(c.build_id),
+          buildTitle: c.build_title,
+          body: c.body,
+          authorName: c.author_name,
+        };
+      } else {
+        targetSummary = { exists: false };
+      }
+    }
+
+    return {
+      id: Number(r.id),
+      reporterId: Number(r.reporter_id),
+      reporterName: r.reporter_name,
+      reporterTag: r.reporter_tag,
+      targetType: r.target_type,
+      targetId: Number(r.target_id),
+      reason: r.reason,
+      status: r.status,
+      createdAt: r.created_at,
+      target: targetSummary,
+    };
+  });
+}
+
+export function adminUpdateReportStatus(reportId, status) {
+  const id = Number(reportId);
+  const st = String(status || '').trim().toLowerCase();
+  if (!['open', 'resolved', 'dismissed'].includes(st)) {
+    throw new AppError(400, 'Nieprawidłowy status zgłoszenia.');
+  }
+  const existing = db.prepare(`SELECT id FROM reports WHERE id = ?`).get(id);
+  if (!existing) throw new AppError(404, 'Nie znaleziono zgłoszenia.');
+  db.prepare(`UPDATE reports SET status = ? WHERE id = ?`).run(st, id);
+  return { id, status: st };
+}
+
+export function adminDeleteReport(reportId) {
+  const id = Number(reportId);
+  const existing = db.prepare(`SELECT id FROM reports WHERE id = ?`).get(id);
+  if (!existing) throw new AppError(404, 'Nie znaleziono zgłoszenia.');
+  db.prepare(`DELETE FROM reports WHERE id = ?`).run(id);
+  return { ok: true };
+}
+
+export function updateOwnProfile(userId, { riotTag }) {
+  const uid = Number(userId);
+  const tag = normalizeRiotTag(riotTag);
+  const existing = db.prepare(`SELECT id FROM users WHERE id = ?`).get(uid);
+  if (!existing) throw new AppError(404, 'Nie znaleziono użytkownika.');
+  db.prepare(`UPDATE users SET riot_tag = ? WHERE id = ?`).run(tag, uid);
+  const row = db
+    .prepare(`SELECT id, username, riot_tag, role, is_banned, ban_reason, created_at FROM users WHERE id = ?`)
+    .get(uid);
+  return sanitizeUser(row);
+}
+
+export function changeOwnPassword(userId, { currentPassword, newPassword }) {
+  const uid = Number(userId);
+  const curr = String(currentPassword || '');
+  const next = String(newPassword || '');
+  if (!curr) throw new AppError(400, 'Podaj aktualne hasło.');
+  if (next.length < 4 || next.length > 100) {
+    throw new AppError(400, 'Nowe hasło musi mieć co najmniej 4 znaki.');
+  }
+  const row = db.prepare(`SELECT id, password_hash FROM users WHERE id = ?`).get(uid);
+  if (!row || !verifyPassword(curr, row.password_hash)) {
+    throw new AppError(401, 'Aktualne hasło jest nieprawidłowe.');
+  }
+  db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(next), uid);
+  return { ok: true };
+}
+
+function seedDemoReactionsIfEmpty() {
+  const cnt = db.prepare(`SELECT COUNT(*) AS cnt FROM reactions`).get();
+  if (Number(cnt.cnt) > 0) return;
+
+  const demoUsers = db
+    .prepare(`SELECT id FROM users WHERE username_lower IN ('szalonyteemo', 'yasuo010', 'wąsatybraum')`)
+    .all();
+  if (!demoUsers.length) return;
+  const uids = demoUsers.map((u) => Number(u.id));
+  const ph = uids.map(() => '?').join(',');
+  const demoBuilds = db
+    .prepare(`SELECT id FROM builds WHERE status = 'published' AND author_id IN (${ph}) ORDER BY id ASC LIMIT 6`)
+    .all(...uids);
+  if (!demoBuilds.length) return;
+
+  const ins = db.prepare(`INSERT OR IGNORE INTO reactions (user_id, build_id, kind) VALUES (?, ?, ?)`);
+  // Pin first iconic demo build as featured if none featured yet
+  const anyFeat = db.prepare(`SELECT 1 FROM builds WHERE is_featured = 1 LIMIT 1`).get();
+  if (!anyFeat && demoBuilds[0]) {
+    db.prepare(`UPDATE builds SET is_featured = 1 WHERE id = ?`).run(Number(demoBuilds[0].id));
+  }
+  demoBuilds.forEach((b, i) => {
+    const bid = Number(b.id);
+    if (uids[0]) ins.run(uids[0], bid, i % 2 === 0 ? 'iq' : 'ping');
+    if (uids[1]) ins.run(uids[1], bid, i >= 3 ? 'report' : 'iq');
+    if (uids[2] && i % 3 === 0) ins.run(uids[2], bid, 'ping');
+  });
+}
+
 export function checkDbHealth() {
   const row = db.prepare(`SELECT 1 AS ok`).get();
   return Boolean(row && row.ok === 1);
@@ -1610,6 +1912,7 @@ export function closeDb() {
 if (process.env.SEED_DEMO !== 'false') {
   seedIfEmpty();
   seedDemoMatchReportsIfEmpty();
+  seedDemoReactionsIfEmpty();
 }
 
 if (process.env.ADMIN_LOGIN && process.env.ADMIN_PASSWORD) {

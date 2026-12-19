@@ -13,6 +13,7 @@ import {
 import { escapeHtml, formatDatePl, navigate, state } from '../state.js';
 import { renderTrollBadge } from '../components/buildCard.js';
 import { showToast } from '../components/toast.js';
+import { openReportModal } from '../components/reportModal.js';
 import { downloadBuildCardPng, downloadLolItemSet, openLolExportModal } from '../utils/exportTools.js';
 
 export async function renderBuildDetailView(container, buildId, ctx) {
@@ -90,11 +91,18 @@ export async function renderBuildDetailView(container, buildId, ctx) {
                   <strong style="color:var(--gold-bright);">${escapeHtml(c.authorName)}</strong>
                   <span style="color:var(--text-muted);font-size:12px;"> ${escapeHtml(c.authorTag)} • ${formatDatePl(c.createdAt)}</span>
                 </div>
-                ${
-                  state.user && (Number(c.authorId) === Number(state.user.id) || state.user.isAdmin)
-                    ? `<button type="button" class="btn btn-danger btn-xs" data-del-comment="${c.id}">Usuń</button>`
-                    : ''
-                }
+                <div class="toolbar-group" style="gap:6px;">
+                  ${
+                    state.user && Number(c.authorId) !== Number(state.user.id)
+                      ? `<button type="button" class="btn btn-ghost btn-xs" data-report-comment="${c.id}" data-rlabel="Komentarz od ${escapeHtml(c.authorName)}" title="Zgłoś komentarz">🚩</button>`
+                      : ''
+                  }
+                  ${
+                    state.user && (Number(c.authorId) === Number(state.user.id) || state.user.isAdmin)
+                      ? `<button type="button" class="btn btn-danger btn-xs" data-del-comment="${c.id}">Usuń</button>`
+                      : ''
+                  }
+                </div>
               </div>
               <p class="comment-body">${escapeHtml(c.body)}</p>
             </div>
@@ -114,6 +122,7 @@ export async function renderBuildDetailView(container, buildId, ctx) {
             ${champ ? `<img class="champ-hero-avatar" src="${escapeHtml(champ.iconUrl)}" alt="${escapeHtml(champName)}" />` : ''}
             <div>
               <div class="build-meta-row" style="margin-bottom:6px;">
+                ${build.isFeatured ? `<span class="featured-badge">👑 Polecane</span>` : ''}
                 <span class="lane-badge">${escapeHtml(build.lane)}</span>
                 <span class="status-badge ${build.status}">${build.status === 'draft' ? 'Szkic prywatny (widoczny tylko dla Ciebie)' : 'Opublikowany'}</span>
                 ${renderTrollBadge(build.trollLevel)}
@@ -149,6 +158,7 @@ export async function renderBuildDetailView(container, buildId, ctx) {
           <button type="button" class="btn btn-outline btn-sm" id="btn-export-png" title="Pobierz grafikę PNG gotową na Discorda">🖼 Karta PNG</button>
           <button type="button" class="btn btn-outline btn-sm" id="btn-remix-build" title="Sklonuj ten build do kreatora jako własny wariant">🧬 Remixuj</button>
           ${build.status === 'published' ? `<a href="#/compare/${build.id}" class="btn btn-ghost btn-sm" title="Porównaj z innym buildem">⚖ Porównaj</a>` : ''}
+          ${build.status === 'published' && !isOwner ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-report-build" title="Zgłoś build do admina">🚩 Zgłoś</button>` : ''}
         </div>
         ${
           canModerate
@@ -249,6 +259,18 @@ export async function renderBuildDetailView(container, buildId, ctx) {
                       <div class="winrate-bar">
                         <div class="winrate-fill" style="width:${totalG > 0 ? wr : 0}%;background:${wr !== null && wr >= 50 ? '#22c55e' : '#ef4444'};"></div>
                       </div>
+                      ${(() => {
+                        const reacts = build.reactions || { ping: 0, iq: 0, report: 0 };
+                        const mine = new Set(build.myReactions || []);
+                        return `
+                          <div class="reactions-detail-bar">
+                            <span style="font-size:12px;color:var(--text-muted);font-weight:700;text-transform:uppercase;">Reakcje:</span>
+                            <button type="button" class="react-btn react-lg ${mine.has('ping') ? 'active' : ''}" data-detail-react="ping">❓ Ping ? <strong>${reacts.ping || 0}</strong></button>
+                            <button type="button" class="react-btn react-lg ${mine.has('iq') ? 'active' : ''}" data-detail-react="iq">🧠 200 IQ <strong>${reacts.iq || 0}</strong></button>
+                            <button type="button" class="react-btn react-lg ${mine.has('report') ? 'active' : ''}" data-detail-react="report">💀 Report x9 <strong>${reacts.report || 0}</strong></button>
+                          </div>
+                        `;
+                      })()}
                     </section>
                   `;
                 })()
@@ -478,6 +500,36 @@ export async function renderBuildDetailView(container, buildId, ctx) {
     };
     container.querySelector('#btn-match-win')?.addEventListener('click', () => handleMatchReport('win'));
     container.querySelector('#btn-match-loss')?.addEventListener('click', () => handleMatchReport('loss'));
+
+    container.querySelectorAll('[data-detail-react]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!state.user) return ctx.openLogin();
+        try {
+          const res = await api.toggleReaction(build.id, btn.dataset.detailReact);
+          build.reactions = res.reactions;
+          build.myReactions = res.myReactions;
+          render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    container.querySelector('#btn-report-build')?.addEventListener('click', () => {
+      if (!state.user) return ctx.openLogin();
+      openReportModal({ targetType: 'build', targetId: build.id, targetLabel: build.title });
+    });
+
+    container.querySelectorAll('[data-report-comment]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!state.user) return ctx.openLogin();
+        openReportModal({
+          targetType: 'comment',
+          targetId: Number(btn.dataset.reportComment),
+          targetLabel: btn.dataset.rlabel || 'Komentarz',
+        });
+      });
+    });
 
     container.querySelector('#btn-detail-publish')?.addEventListener('click', async () => {
       try {

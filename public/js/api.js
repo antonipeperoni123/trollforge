@@ -83,4 +83,18 @@ export const api = {
 
   getUserProfile: (username) => request(`/api/users/${encodeURIComponent(username)}`),
   getLeaderboard: () => request('/api/leaderboard'),
+
+  updateProfile: (payload) => request('/api/auth/profile', { method: 'PATCH', body: payload }),
+  changePassword: (payload) => request('/api/auth/password', { method: 'PATCH', body: payload }),
+  toggleReaction: (id, kind) =>
+    request(`/api/builds/${id}/react`, { method: 'POST', body: { kind } }),
+  createReport: (payload) => request('/api/reports', { method: 'POST', body: payload }),
+
+  adminSetFeatured: (id, isFeatured) =>
+    request(`/api/admin/builds/${id}/featured`, { method: 'PATCH', body: { isFeatured } }),
+  adminGetReports: (status = 'open') =>
+    request(`/api/admin/reports?status=${encodeURIComponent(status)}`),
+  adminUpdateReport: (id, status) =>
+    request(`/api/admin/reports/${id}`, { method: 'PATCH', body: { status } }),
+  adminDeleteReport: (id) => request(`/api/admin/reports/${id}`, { method: 'DELETE' }),
 };

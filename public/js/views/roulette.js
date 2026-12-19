@@ -17,9 +17,19 @@ import {
 } from '../ddragon.js';
 import { escapeHtml, state } from '../state.js';
 import { renderTrollBadge } from '../components/buildCard.js';
+import { showToast } from '../components/toast.js';
 import { downloadBuildCardPng, downloadLolItemSet, openLolExportModal } from '../utils/exportTools.js';
 
-let activeMode = 'community'; // 'community' | 'random'
+const TEAM_ROLES = ['TOP', 'JUNGLE', 'MID', 'ADC', 'SUPPORT'];
+
+let activeMode = 'community'; // 'community' | 'team5' | 'random'
+
+let team5Opts = {
+  source: 'mix', // 'mix' | 'community' | 'random'
+  players: { TOP: '', JUNGLE: '', MID: '', ADC: '', SUPPORT: '' },
+};
+
+let lastTeam5 = null;
 
 let communityOpts = {
   source: 'all', // 'all' | 'mine' | 'bookmarked'
@@ -66,16 +76,20 @@ function generateFunnyTitle(champName, lane, itemIds) {
   return `${prefix} ${champName} ${lane} — ${pickRandom(suffixes)}`.slice(0, 80);
 }
 
-function buildRandomRoll() {
+function buildRandomRoll(forcedLane = null, excludeChampIds = null) {
   const gd = state.gameData;
   if (!gd || !gd.champions.length) return null;
 
-  const champPool =
-    randomOpts.role === 'ALL'
+  let champPool =
+    forcedLane || randomOpts.role === 'ALL'
       ? gd.champions
       : gd.champions.filter((c) => c.tags.includes(randomOpts.role));
+  if (excludeChampIds && excludeChampIds.size) {
+    const filtered = champPool.filter((c) => !excludeChampIds.has(c.id));
+    if (filtered.length) champPool = filtered;
+  }
   const champ = pickRandom(champPool.length ? champPool : gd.champions);
-  const lane = randomOpts.lane === 'RANDOM' ? pickRandom(LANES) : randomOpts.lane;
+  const lane = forcedLane || (randomOpts.lane === 'RANDOM' ? pickRandom(LANES) : randomOpts.lane);
 
   const bootPool = gd.items.filter((i) => i.isBoot && i.isCompleted);
   const mainPool = gd.items.filter((i) => i.isCompleted && !i.isBoot);
@@ -453,6 +467,176 @@ export async function renderRouletteView(container, ctx) {
     return picked;
   }
 
+  function pickOneForRole(role, usedChampIds, pool) {
+    const pickFromCommunity = (candidates) => {
+      const unique = candidates.filter((b) => !usedChampIds.has(b.championId));
+      return unique.length ? pickRandom(unique) : null;
+    };
+
+    if (team5Opts.source === 'community' || team5Opts.source === 'mix') {
+      const sameLane = pool.filter((b) => b.lane === role);
+      let picked = pickFromCommunity(sameLane);
+      if (!picked) picked = pickFromCommunity(pool);
+      if (picked) {
+        return { role, build: picked, isCommunity: true };
+      }
+      if (team5Opts.source === 'community') {
+        return { role, build: null, isCommunity: true };
+      }
+    }
+
+    const randomBuild = buildRandomRoll(role, usedChampIds);
+    return { role, build: randomBuild, isCommunity: false };
+  }
+
+  function rollFullTeam5(pool) {
+    const used = new Set();
+    const out = [];
+    for (const role of TEAM_ROLES) {
+      const entry = pickOneForRole(role, used, pool);
+      if (entry.build?.championId) used.add(entry.build.championId);
+      out.push(entry);
+    }
+    return out;
+  }
+
+  function copyTeam5ToDiscord(roster) {
+    const lines = ['**🎰 TrollForge — Skład 5v5 dla ekipy!**', ''];
+    for (const entry of roster) {
+      const nick = (team5Opts.players[entry.role] || '').trim();
+      const label = nick ? `**${entry.role}** (${nick})` : `**${entry.role}**`;
+      if (!entry.build) {
+        lines.push(`• ${label}: *brak wolnego buildu w puli*`);
+        continue;
+      }
+      const b = entry.build;
+      const champ = getChampion(b.championId);
+      const itemNames = (b.items || [])
+        .filter(Boolean)
+        .map((id) => getItem(id)?.name || `#${id}`)
+        .join(', ');
+      const sp1 = getSpell(b.spell1Id)?.name || '';
+      const sp2 = getSpell(b.spell2Id)?.name || '';
+      const keyName = getKeystone(b.keystoneId)?.name || '';
+      const url = entry.isCommunity && b.id ? ` — ${window.location.origin}/b/${b.id}` : '';
+      lines.push(
+        `• ${label}: **${champ?.name || b.championId}** — *${b.title}*${url}\n  Itemy: ${itemNames}\n  Runa/Czary: ${keyName} | ${[sp1, sp2].filter(Boolean).join(' + ')} | ${b.skillOrder}`
+      );
+    }
+    const text = lines.join('\n');
+    navigator.clipboard
+      .writeText(text)
+      .then(() => showToast('Skład 5v5 skopiowany — wklej prosto na Discorda!', 'success'))
+      .catch(() => showToast('Nie udało się skopiować automatycznie.', 'error'));
+  }
+
+  function renderTeam5Section() {
+    const pool = publishedBuilds;
+    if (!lastTeam5) {
+      lastTeam5 = rollFullTeam5(pool);
+    }
+
+    return `
+      <section class="toolbar" style="margin-bottom:16px;gap:12px;">
+        <div class="toolbar-group">
+          <label style="font-size:12px;color:var(--gold);font-weight:700;text-transform:uppercase;">Źródło buildów</label>
+          <select id="t5-source" class="select">
+            <option value="mix" ${team5Opts.source === 'mix' ? 'selected' : ''}>Mix: Nasze buildy + Losowe uzupełnienie</option>
+            <option value="community" ${team5Opts.source === 'community' ? 'selected' : ''}>Tylko nasze buildy (${pool.length})</option>
+            <option value="random" ${team5Opts.source === 'random' ? 'selected' : ''}>5× Losowy chaos (Ultimate Bravery)</option>
+          </select>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-gold btn-sm" id="btn-t5-discord">📋 Kopiuj skład na Discorda</button>
+        </div>
+      </section>
+
+      <div class="team5-players-bar">
+        ${TEAM_ROLES.map(
+          (r) => `
+          <div class="team5-player-input">
+            <label>${r}</label>
+            <input class="input" data-t5-player="${r}" placeholder="Nick kolegi..." value="${escapeHtml(team5Opts.players[r] || '')}" style="padding:6px 10px;font-size:12.5px;" />
+          </div>
+        `
+        ).join('')}
+      </div>
+
+      <div class="team5-grid ${isSpinning ? 'roulette-spinning' : ''}">
+        ${lastTeam5
+          .map((entry, idx) => {
+            const b = entry.build;
+            if (!b) {
+              return `
+                <article class="panel team5-card" style="opacity:0.7;">
+                  <div class="team5-head">
+                    <span class="lane-badge">${entry.role}</span>
+                    <button type="button" class="btn btn-ghost btn-xs" data-t5-reroll="${idx}">🎲 Przelosuj</button>
+                  </div>
+                  <div style="color:var(--text-muted);font-size:13px;padding:18px 0;text-align:center;">
+                    Za mało unikalnych buildów w puli społeczności — przełącz na <strong>Mix</strong>!
+                  </div>
+                </article>
+              `;
+            }
+            const champ = getChampion(b.championId);
+            const keystone = getKeystone(b.keystoneId);
+            const sp1 = getSpell(b.spell1Id);
+            const sp2 = getSpell(b.spell2Id);
+            const playerNick = (team5Opts.players[entry.role] || '').trim();
+            return `
+              <article class="panel team5-card">
+                <div class="team5-head">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="lane-badge">${entry.role}</span>
+                    ${playerNick ? `<strong style="font-size:13px;color:var(--cyan);">${escapeHtml(playerNick)}</strong>` : ''}
+                    <span class="status-badge ${entry.isCommunity ? 'published' : 'draft'}">${entry.isCommunity ? 'Nasz build' : 'Losowy'}</span>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-xs" data-t5-reroll="${idx}">🎲 Przelosuj</button>
+                </div>
+
+                <div style="display:flex;align-items:center;gap:12px;margin:12px 0;">
+                  ${champ ? `<img src="${escapeHtml(champ.iconUrl)}" alt="${escapeHtml(champ.name)}" style="width:56px;height:56px;border-radius:10px;border:2px solid var(--gold);flex-shrink:0;" />` : ''}
+                  <div style="min-width:0;flex:1;">
+                    ${
+                      entry.isCommunity && b.id
+                        ? `<a href="#/build/${b.id}" class="build-card-title" style="font-size:15px;">${escapeHtml(b.title)}</a>`
+                        : `<div class="build-card-title" style="font-size:15px;">${escapeHtml(b.title)}</div>`
+                    }
+                    <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+                      <strong>${escapeHtml(champ?.name || b.championId)}</strong> • ${escapeHtml(b.skillOrder)}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="items-strip" style="margin-bottom:10px;grid-template-columns:repeat(6, 38px);">
+                  ${(b.items || Array(6).fill(null))
+                    .slice(0, 6)
+                    .map((id) => {
+                      const it = id ? getItem(id) : null;
+                      return it
+                        ? `<div class="item-slot-mini" style="width:38px;height:38px;" data-tt-item="${escapeHtml(it.id)}"><img src="${escapeHtml(it.iconUrl)}" alt="${escapeHtml(it.name)}" /></div>`
+                        : `<div class="item-slot-mini" style="width:38px;height:38px;">·</div>`;
+                    })
+                    .join('')}
+                </div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:auto;">
+                  <div class="runes-spells-mini">
+                    ${keystone ? `<img class="rune-mini" src="${escapeHtml(keystone.iconUrl)}" alt="" data-tt-rune="${keystone.id}" />` : ''}
+                    ${sp1 ? `<img class="spell-mini" src="${escapeHtml(sp1.iconUrl)}" alt="" data-tt-spell="${escapeHtml(sp1.id)}" />` : ''}
+                    ${sp2 ? `<img class="spell-mini" src="${escapeHtml(sp2.iconUrl)}" alt="" data-tt-spell="${escapeHtml(sp2.id)}" />` : ''}
+                  </div>
+                  ${renderTrollBadge(b.trollLevel)}
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
   function render() {
     const basePool = getBasePool();
     const authors = [...new Set(basePool.map((b) => b.authorName))].sort((a, b) =>
@@ -467,7 +651,9 @@ export async function renderRouletteView(container, ctx) {
       activeMode === 'community' ? getActiveCommunityBuild(filteredPool) : lastRandomBuild;
 
     const controlsHtml =
-      activeMode === 'community'
+      activeMode === 'team5'
+        ? ''
+        : activeMode === 'community'
         ? `
           <section class="toolbar" style="margin-bottom:20px;gap:12px;">
             <div class="toolbar-group">
@@ -535,7 +721,9 @@ export async function renderRouletteView(container, ctx) {
         `;
 
     let bodyHtml = '';
-    if (activeMode === 'community' && !currentBuild) {
+    if (activeMode === 'team5') {
+      bodyHtml = renderTeam5Section();
+    } else if (activeMode === 'community' && !currentBuild) {
       bodyHtml = `
         <div class="empty-state">
           <h3>Brak buildów w wybranej puli</h3>
@@ -558,17 +746,19 @@ export async function renderRouletteView(container, ctx) {
         <div class="hero-inner">
           <div>
             <div class="hero-eyebrow" style="color: var(--troll);">🎰 Troll Roulette</div>
-            <h1 class="hero-title">${activeMode === 'community' ? 'Ruletka Naszych Buildów' : 'Generator Losowy (Ultimate Bravery)'}</h1>
+            <h1 class="hero-title">${activeMode === 'team5' ? 'Team Roulette 5v5 (Dla Ekipy)' : activeMode === 'community' ? 'Ruletka Naszych Buildów' : 'Generator Losowy (Ultimate Bravery)'}</h1>
             <p class="hero-subtitle">
               ${
-                activeMode === 'community'
-                  ? 'Losuj spośród prawdziwych buildów stworzonych przez Waszą ekipę i społeczność — filtruj po puli, linii, autorze lub poziomie trolla!'
-                  : 'Wylosuj całkowicie losowy, legalny zestaw na losową postać — ze wszystkimi przedmiotami, runami, czarami i statystykami.'
+                activeMode === 'team5'
+                  ? 'Wylosuj cały 5-osobowy skład (TOP, JUNGLE, MID, ADC, SUPPORT) bez powtarzania postaci i skopiuj gotową listę na kanał Discorda!'
+                  : activeMode === 'community'
+                    ? 'Losuj spośród prawdziwych buildów stworzonych przez Waszą ekipę i społeczność — filtruj po puli, linii, autorze lub poziomie trolla!'
+                    : 'Wylosuj całkowicie losowy, legalny zestaw na losową postać — ze wszystkimi przedmiotami, runami, czarami i statystykami.'
               }
             </p>
           </div>
           <button type="button" class="btn btn-primary" id="btn-roulette-spin" style="padding:14px 26px;font-size:16px;" ${isSpinning || (activeMode === 'community' && filteredPool.length === 0) ? 'disabled' : ''}>
-            ${isSpinning ? '🎲 Losowanie...' : activeMode === 'community' ? '🎰 Wylosuj nasz build!' : '🎰 Losuj Troll Build!'}
+            ${isSpinning ? '🎲 Losowanie...' : activeMode === 'team5' ? '🎰 Wylosuj skład 5v5!' : activeMode === 'community' ? '🎰 Wylosuj nasz build!' : '🎰 Losuj Troll Build!'}
           </button>
         </div>
       </section>
@@ -576,6 +766,9 @@ export async function renderRouletteView(container, ctx) {
       <div class="tabs">
         <button type="button" class="tab-btn ${activeMode === 'community' ? 'active' : ''}" data-rul-mode="community">
           🏆 Nasze buildy <span class="tab-count">${publishedBuilds.length}</span>
+        </button>
+        <button type="button" class="tab-btn ${activeMode === 'team5' ? 'active' : ''}" data-rul-mode="team5">
+          👥 Team 5v5
         </button>
         <button type="button" class="tab-btn ${activeMode === 'random' ? 'active' : ''}" data-rul-mode="random">
           🎲 Generator losowy
@@ -640,10 +833,53 @@ export async function renderRouletteView(container, ctx) {
       randomOpts.includeBoots = e.target.checked;
     });
 
+    // Team 5v5 handlers
+    container.querySelector('#t5-source')?.addEventListener('change', (e) => {
+      team5Opts.source = e.target.value;
+      lastTeam5 = rollFullTeam5(publishedBuilds);
+      render();
+    });
+    container.querySelectorAll('[data-t5-player]').forEach((inp) => {
+      inp.addEventListener('input', (e) => {
+        team5Opts.players[e.target.dataset.t5Player] = e.target.value;
+      });
+    });
+    container.querySelector('#btn-t5-discord')?.addEventListener('click', () => {
+      if (lastTeam5) copyTeam5ToDiscord(lastTeam5);
+    });
+    container.querySelectorAll('[data-t5-reroll]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.t5Reroll);
+        if (!lastTeam5 || !lastTeam5[idx]) return;
+        const used = new Set();
+        lastTeam5.forEach((en, i) => {
+          if (i !== idx && en.build?.championId) used.add(en.build.championId);
+        });
+        // Avoid rolling exact same champion for this role if possible
+        const oldChamp = lastTeam5[idx].build?.championId;
+        if (oldChamp) used.add(oldChamp);
+        const replacement = pickOneForRole(lastTeam5[idx].role, used, publishedBuilds);
+        lastTeam5[idx] = replacement;
+        render();
+      });
+    });
+
     // Spin button
     container.querySelector('#btn-roulette-spin')?.addEventListener('click', () => {
       if (isSpinning) return;
-      if (activeMode === 'community') {
+      if (activeMode === 'team5') {
+        isSpinning = true;
+        let ticks = 0;
+        const timer = setInterval(() => {
+          lastTeam5 = rollFullTeam5(publishedBuilds);
+          ticks += 1;
+          if (ticks >= 5) {
+            clearInterval(timer);
+            isSpinning = false;
+          }
+          render();
+        }, 90);
+      } else if (activeMode === 'community') {
         const pool = getFilteredPool();
         if (!pool.length) return;
         const targetWinner = pickCommunityBuild(pool);

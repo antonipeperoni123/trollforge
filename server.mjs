@@ -34,6 +34,14 @@ import {
   adminListComments,
   getPublicUserProfile,
   getLeaderboard,
+  toggleReaction,
+  adminSetBuildFeatured,
+  createReport,
+  adminListReports,
+  adminUpdateReportStatus,
+  adminDeleteReport,
+  updateOwnProfile,
+  changeOwnPassword,
 } from './db.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -274,6 +282,20 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': makeClearSessionCookie(isSecure) });
   }
 
+  if (method === 'PATCH' && pathname === '/api/auth/profile') {
+    const authUser = requireAuth(user);
+    const body = await readJsonBody(req);
+    const updated = updateOwnProfile(authUser.id, body);
+    return sendJson(res, 200, { user: updated });
+  }
+
+  if (method === 'PATCH' && pathname === '/api/auth/password') {
+    const authUser = requireAuth(user);
+    const body = await readJsonBody(req);
+    const result = changeOwnPassword(authUser.id, body);
+    return sendJson(res, 200, result);
+  }
+
   // Build stats & personal builds
   if (method === 'GET' && pathname === '/api/builds/stats') {
     const stats = getChampionBuildStats(user?.id ?? null);
@@ -336,6 +358,22 @@ async function handleApi(req, res, url) {
     const body = await readJsonBody(req);
     const result = reportMatchResult(authUser.id, buildMatchRoute[1], body.result);
     return sendJson(res, 200, result);
+  }
+
+  const buildReactRoute = pathname.match(/^\/api\/builds\/(\d+)\/react$/);
+  if (buildReactRoute && method === 'POST') {
+    const authUser = requireAuth(user);
+    const body = await readJsonBody(req);
+    const result = toggleReaction(authUser.id, buildReactRoute[1], body.kind);
+    return sendJson(res, 200, result);
+  }
+
+  if (method === 'POST' && pathname === '/api/reports') {
+    const authUser = requireAuth(user);
+    checkRateLimit('write', ip, 90, 5 * 60 * 1000);
+    const body = await readJsonBody(req);
+    const report = createReport(authUser.id, body);
+    return sendJson(res, 201, { report });
   }
 
   const buildCommentMatch = pathname.match(/^\/api\/builds\/(\d+)\/comments$/);
@@ -445,6 +483,31 @@ async function handleApi(req, res, url) {
     if (method === 'GET' && pathname === '/api/admin/comments') {
       const comments = adminListComments(searchParams.get('search') || '');
       return sendJson(res, 200, { comments });
+    }
+
+    const buildFeaturedMatch = pathname.match(/^\/api\/admin\/builds\/(\d+)\/featured$/);
+    if (buildFeaturedMatch && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const build = adminSetBuildFeatured(buildFeaturedMatch[1], Boolean(body.isFeatured));
+      return sendJson(res, 200, { build });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/reports') {
+      const reports = adminListReports(searchParams.get('status') || 'open');
+      return sendJson(res, 200, { reports });
+    }
+
+    const reportIdMatch = pathname.match(/^\/api\/admin\/reports\/(\d+)$/);
+    if (reportIdMatch) {
+      if (method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const report = adminUpdateReportStatus(reportIdMatch[1], body.status);
+        return sendJson(res, 200, { report });
+      }
+      if (method === 'DELETE') {
+        const result = adminDeleteReport(reportIdMatch[1]);
+        return sendJson(res, 200, result);
+      }
     }
   }
 
