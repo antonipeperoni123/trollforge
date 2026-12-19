@@ -1,5 +1,5 @@
 import { formatRolePl } from '../ddragon.js';
-import { escapeHtml, state } from '../state.js';
+import { escapeHtml, normalizeText, state } from '../state.js';
 
 let filterState = {
   search: '',
@@ -104,13 +104,13 @@ export function renderChampionsView(container) {
     const countEl = container.querySelector('#champ-grid-count');
     if (!grid) return;
 
-    const q = filterState.search.trim().toLowerCase();
+    const q = normalizeText(filterState.search).trim();
     const filtered = gd.champions.filter((c) => {
       if (filterState.role !== 'ALL' && !c.tags.includes(filterState.role)) {
         return false;
       }
       if (q) {
-        const hay = `${c.name} ${c.id} ${c.title} ${c.tags.map(formatRolePl).join(' ')}`.toLowerCase();
+        const hay = normalizeText(`${c.name} ${c.id} ${c.title} ${c.tags.map(formatRolePl).join(' ')}`);
         if (!hay.includes(q)) return false;
       }
       if (filterState.onlyWithBuilds) {

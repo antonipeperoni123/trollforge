@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { escapeHtml } from '../state.js';
+import { escapeHtml, state } from '../state.js';
 import { showToast } from './toast.js';
 
 export function openAuthModal({ initialTab = 'login', onSuccess = null } = {}) {
@@ -39,7 +39,7 @@ export function openAuthModal({ initialTab = 'login', onSuccess = null } = {}) {
             <form id="auth-form">
               <div class="form-field">
                 <label class="form-label" for="auth-username">${tab === 'login' ? 'Login lub Nick#Tag' : 'Nick przywoływacza'}</label>
-                <input class="input" id="auth-username" name="username" required minlength="3" maxlength="34" placeholder="${tab === 'login' ? 'np. szachowymentor#szach' : 'np. KamilTopDiff'}" autocomplete="username" />
+                <input class="input" id="auth-username" name="username" required minlength="3" maxlength="34" placeholder="${tab === 'login' ? 'np. TwójNick#EUNE' : 'np. KamilTopDiff'}" autocomplete="username" />
               </div>
 
               ${
@@ -55,7 +55,7 @@ export function openAuthModal({ initialTab = 'login', onSuccess = null } = {}) {
 
               <div class="form-field">
                 <label class="form-label" for="auth-password">Hasło</label>
-                <input class="input" id="auth-password" name="password" type="password" required minlength="4" maxlength="100" placeholder="min. 4 znaki" autocomplete="${tab === 'login' ? 'current-password' : 'new-password'}" />
+                <input class="input" id="auth-password" name="password" type="password" required minlength="${tab === 'register' ? '6' : '1'}" maxlength="100" placeholder="${tab === 'register' ? 'min. 6 znaków' : 'Twoje hasło'}" autocomplete="${tab === 'login' ? 'current-password' : 'new-password'}" />
               </div>
 
               <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 4px;" ${submitting ? 'disabled' : ''}>
@@ -64,7 +64,7 @@ export function openAuthModal({ initialTab = 'login', onSuccess = null } = {}) {
             </form>
 
             ${
-              tab === 'login'
+              tab === 'login' && state.demoAvailable
                 ? `
               <div class="demo-hint">
                 <span>Konto testowe: <strong>SzalonyTeemo</strong> / <code>troll123</code></span>

@@ -8,9 +8,11 @@ import {
   getShardInfo,
   getSpell,
   getTrollMeta,
+  isOutdatedPatch,
   renderStatsChipsHtml,
+  shortPatch,
 } from '../ddragon.js';
-import { escapeHtml, formatDatePl, navigate, state } from '../state.js';
+import { escapeHtml, formatDatePl, formatDateTimePl, navigate, renderAvatarHtml, state } from '../state.js';
 import { renderTrollBadge } from '../components/buildCard.js';
 import { showToast } from '../components/toast.js';
 import { openReportModal } from '../components/reportModal.js';
@@ -22,8 +24,10 @@ export async function renderBuildDetailView(container, buildId, ctx) {
   let build = null;
   try {
     const res = await api.getBuild(buildId);
+    if (ctx.isStale?.()) return;
     build = res.build;
   } catch (err) {
+    if (ctx.isStale?.()) return;
     container.innerHTML = `
       <a href="#/explore" class="back-link">← Wróć do przeglądania</a>
       <div class="empty-state">
@@ -35,12 +39,17 @@ export async function renderBuildDetailView(container, buildId, ctx) {
     return;
   }
 
+  let matchFormOpen = false;
+
   function render() {
     const champ = getChampion(build.championId);
     const champName = champ ? champ.name : build.championId;
     const isOwner = Boolean(state.user && Number(build.authorId) === Number(state.user.id));
     const canModerate = Boolean(isOwner || state.user?.isAdmin);
     const trollMeta = getTrollMeta(build.trollLevel);
+    const patchShort = shortPatch(build.patchVersion);
+    const outdated = isOutdatedPatch(build.patchVersion, state.gameData?.version);
+    const showUpdated = Boolean(build.updatedAt && build.createdAt && build.updatedAt !== build.createdAt);
 
     const primaryTree = getRuneTree(build.primaryRuneTree);
     const keystone = getKeystone(build.keystoneId);
@@ -65,16 +74,23 @@ export async function renderBuildDetailView(container, buildId, ctx) {
         }
         const item = getItem(itemId);
         if (item) totalGold += item.gold;
+        if (!item) {
+          return `
+            <div class="detail-item-card item-removed-warn" title="Ten przedmiot nie istnieje już w aktualnym patchu Data Dragon">
+              <div style="width:48px;height:48px;border-radius:7px;border:1px solid #f59e0b;display:grid;place-items:center;color:#fde68a;font-size:11px;font-weight:800;">⚠</div>
+              <div>
+                <div class="detail-item-name" style="color:#fde68a;">Usunięty / stary item</div>
+                <div class="detail-item-gold" style="color:#fcd34d;">ID #${escapeHtml(itemId)}</div>
+              </div>
+            </div>
+          `;
+        }
         return `
-          <div class="detail-item-card" ${item ? `data-tt-item="${escapeHtml(item.id)}"` : ''}>
-            ${
-              item
-                ? `<img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.name)}" />`
-                : `<div style="width:48px;height:48px;border-radius:7px;border:1px solid var(--gold);display:grid;place-items:center;">#${escapeHtml(itemId)}</div>`
-            }
+          <div class="detail-item-card" data-tt-item="${escapeHtml(item.id)}">
+            <img src="${escapeHtml(item.iconUrl)}" alt="${escapeHtml(item.name)}" />
             <div>
-              <div class="detail-item-name">${escapeHtml(item ? item.name : `Przedmiot #${itemId}`)}</div>
-              <div class="detail-item-gold">${item ? `${item.gold.toLocaleString('pl-PL')} zł` : '—'}</div>
+              <div class="detail-item-name">${escapeHtml(item.name)}</div>
+              <div class="detail-item-gold">${item.gold.toLocaleString('pl-PL')} zł</div>
             </div>
           </div>
         `;
@@ -87,8 +103,9 @@ export async function renderBuildDetailView(container, buildId, ctx) {
             (c) => `
             <div class="comment-item">
               <div class="comment-head">
-                <div>
-                  <strong style="color:var(--gold-bright);">${escapeHtml(c.authorName)}</strong>
+                <div class="author-with-avatar">
+                  ${renderAvatarHtml(c.authorName, c.authorAvatar, 'author-avatar-xs')}
+                  <a href="#/user/${encodeURIComponent(c.authorName)}" class="author-link"><strong style="color:var(--gold-bright);">${escapeHtml(c.authorName)}</strong></a>
                   <span style="color:var(--text-muted);font-size:12px;"> ${escapeHtml(c.authorTag)} • ${formatDatePl(c.createdAt)}</span>
                 </div>
                 <div class="toolbar-group" style="gap:6px;">
@@ -124,14 +141,26 @@ export async function renderBuildDetailView(container, buildId, ctx) {
               <div class="build-meta-row" style="margin-bottom:6px;">
                 ${build.isFeatured ? `<span class="featured-badge">👑 Polecane</span>` : ''}
                 <span class="lane-badge">${escapeHtml(build.lane)}</span>
+                ${
+                  patchShort
+                    ? `<span class="patch-pill ${outdated ? 'outdated' : ''}" title="${outdated ? `Build utworzony na starszym patchu (aktualny: ${shortPatch(state.gameData?.version)})` : 'Aktualny patch'}">${outdated ? '⚠ ' : ''}Patch ${escapeHtml(patchShort)}</span>`
+                    : ''
+                }
                 <span class="status-badge ${build.status}">${build.status === 'draft' ? 'Szkic prywatny (widoczny tylko dla Ciebie)' : 'Opublikowany'}</span>
                 ${renderTrollBadge(build.trollLevel)}
               </div>
               <h1 class="hero-title" style="font-size:clamp(22px,3.2vw,34px);margin-bottom:6px;">${escapeHtml(build.title)}</h1>
-              <div style="color:var(--text-soft);font-size:14px;">
-                Bohater: <strong>${escapeHtml(champName)}</strong> •
-                Autor: <a href="#/user/${encodeURIComponent(build.authorName)}" class="author-link"><strong>${escapeHtml(build.authorName)}</strong></a> <span style="color:var(--text-muted);">${escapeHtml(build.authorTag)}</span> •
-                ${formatDatePl(build.createdAt)}
+              <div style="color:var(--text-soft);font-size:14px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+                <span>Bohater: <strong>${escapeHtml(champName)}</strong></span>
+                <span>•</span>
+                <a href="#/user/${encodeURIComponent(build.authorName)}" class="author-link author-with-avatar">
+                  ${renderAvatarHtml(build.authorName, build.authorAvatar, 'author-avatar-xs')}
+                  <strong>${escapeHtml(build.authorName)}</strong>
+                </a>
+                <span style="color:var(--text-muted);">${escapeHtml(build.authorTag)}</span>
+                <span>•</span>
+                <span title="Data utworzenia">Dodano: <strong>${formatDateTimePl(build.createdAt)}</strong></span>
+                ${showUpdated ? `<span style="color:var(--text-muted);" title="Ostatnia aktualizacja">• Edytowano: ${formatDateTimePl(build.updatedAt)}</span>` : ''}
               </div>
             </div>
           </div>
@@ -169,7 +198,7 @@ export async function renderBuildDetailView(container, buildId, ctx) {
                   ? `<button type="button" class="btn btn-success btn-sm" id="btn-detail-publish">Opublikuj dla innych</button>`
                   : `<button type="button" class="btn btn-ghost btn-sm" id="btn-detail-unpublish">Cofnij do szkicu</button>`
               }
-              ${isOwner ? `<button type="button" class="btn btn-outline btn-sm" id="btn-detail-edit">Edytuj</button>` : ''}
+              ${canModerate ? `<button type="button" class="btn btn-outline btn-sm" id="btn-detail-edit">${isOwner ? 'Edytuj' : 'Edytuj (Admin)'}</button>` : ''}
               <button type="button" class="btn btn-danger btn-sm" id="btn-detail-delete">Usuń</button>
             </div>
           `
@@ -238,27 +267,71 @@ export async function renderBuildDetailView(container, buildId, ctx) {
                   const losses = Number(build.lossCount || 0);
                   const totalG = wins + losses;
                   const wr = totalG > 0 ? Math.round((wins / totalG) * 100) : null;
+                  const avgKda = build.avgKda || null;
+                  const myM = build.myMatch || {};
+                  const recent = Array.isArray(build.recentMatches) ? build.recentMatches : [];
                   return `
                     <section class="panel winrate-box">
                       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
                         <div>
-                          <h2 class="panel-title" style="margin:0;">Społecznościowy Winrate</h2>
-                          <div style="font-size:13px;color:var(--text-muted);margin-top:2px;">
+                          <h2 class="panel-title" style="margin:0;">Społecznościowy Winrate i Historia Gier</h2>
+                          <div style="font-size:13px;color:var(--text-muted);margin-top:4px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
                             ${
                               totalG > 0
-                                ? `<strong style="color:${wr >= 50 ? '#4ade80' : '#f87171'};font-size:16px;">${wr}% WR</strong> • ${wins} wygranych / ${losses} przegranych (${totalG} gier)`
-                                : 'Brak zgłoszonych gier. Zagraj i oznacz wynik!'
+                                ? `<span><strong style="color:${wr >= 50 ? '#4ade80' : '#f87171'};font-size:16px;">${wr}% WR</strong> • ${wins}W / ${losses}L (${totalG} gier)</span>`
+                                : '<span>Brak zgłoszonych gier. Zagraj i oznacz wynik!</span>'
+                            }
+                            ${
+                              avgKda
+                                ? `<span class="kda-pill" title="Średnie KDA z ${avgKda.count} gier">⚔ Śr. KDA: ${avgKda.kills} / ${avgKda.deaths} / ${avgKda.assists} (${avgKda.ratio})</span>`
+                                : ''
                             }
                           </div>
                         </div>
                         <div class="toolbar-group">
                           <button type="button" class="btn ${build.myMatchResult === 'win' ? 'btn-success' : 'btn-ghost'} btn-sm" id="btn-match-win">🏆 Wygrałem</button>
                           <button type="button" class="btn ${build.myMatchResult === 'loss' ? 'btn-danger' : 'btn-ghost'} btn-sm" id="btn-match-loss">💀 Przegrałem</button>
+                          <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-match-form">${matchFormOpen ? 'Ukryj KDA' : '📝 Dodaj KDA / notatkę'}</button>
                         </div>
                       </div>
                       <div class="winrate-bar">
                         <div class="winrate-fill" style="width:${totalG > 0 ? wr : 0}%;background:${wr !== null && wr >= 50 ? '#22c55e' : '#ef4444'};"></div>
                       </div>
+
+                      ${
+                        matchFormOpen
+                          ? `
+                          <form id="match-detail-form" class="match-form-box">
+                            <div class="match-form-row">
+                              <select class="select" name="result" style="padding:7px 10px;font-size:13px;">
+                                <option value="win" ${(myM.result || build.myMatchResult || 'win') === 'win' ? 'selected' : ''}>🏆 Wygrana</option>
+                                <option value="loss" ${(myM.result || build.myMatchResult) === 'loss' ? 'selected' : ''}>💀 Przegrana</option>
+                              </select>
+                              <div class="kda-inputs-row">
+                                <input class="input" name="kills" type="number" min="0" max="99" placeholder="K" value="${myM.kills ?? ''}" title="Zabójstwa (Kills)" />
+                                <span>/</span>
+                                <input class="input" name="deaths" type="number" min="0" max="99" placeholder="D" value="${myM.deaths ?? ''}" title="Śmierci (Deaths)" />
+                                <span>/</span>
+                                <input class="input" name="assists" type="number" min="0" max="99" placeholder="A" value="${myM.assists ?? ''}" title="Asysty (Assists)" />
+                              </div>
+                              <select class="select" name="gameMode" style="padding:7px 10px;font-size:13px;">
+                                <option value="" ${!myM.gameMode ? 'selected' : ''}>Tryb (opcj.)</option>
+                                ${['Ranked', 'Normal', 'ARAM', 'Flex', 'Custom']
+                                  .map(
+                                    (m) => `<option value="${m}" ${myM.gameMode === m ? 'selected' : ''}>${m}</option>`
+                                  )
+                                  .join('')}
+                              </select>
+                            </div>
+                            <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+                              <input class="input" name="note" maxlength="180" placeholder="Krótka notatka z meczu (np. Enemy ADC wyszedł w 12 min)..." value="${escapeHtml(myM.note || '')}" style="flex:1;min-width:200px;padding:7px 11px;font-size:13px;" />
+                              <button type="submit" class="btn btn-gold btn-sm">Zapisz grę</button>
+                            </div>
+                          </form>
+                        `
+                          : ''
+                      }
+
                       ${(() => {
                         const reacts = build.reactions || { ping: 0, iq: 0, report: 0 };
                         const mine = new Set(build.myReactions || []);
@@ -271,6 +344,37 @@ export async function renderBuildDetailView(container, buildId, ctx) {
                           </div>
                         `;
                       })()}
+
+                      ${
+                        recent.length
+                          ? `
+                          <div class="match-history-list">
+                            <div class="form-label" style="margin:14px 0 8px;">Ostatnie zgłoszone gry (${recent.length})</div>
+                            ${recent
+                              .map(
+                                (m) => `
+                                <div class="match-history-item ${m.result}">
+                                  <span class="match-res-badge ${m.result}">${m.result === 'win' ? 'WIN' : 'LOSS'}</span>
+                                  <a href="#/user/${encodeURIComponent(m.username)}" class="author-link author-with-avatar" style="font-size:12.5px;">
+                                    ${renderAvatarHtml(m.username, m.avatarChampion, 'author-avatar-xs')}
+                                    <strong>${escapeHtml(m.username)}</strong>
+                                  </a>
+                                  ${
+                                    m.kills !== null && m.deaths !== null && m.assists !== null
+                                      ? `<span class="kda-pill">${m.kills}/${m.deaths}/${m.assists}</span>`
+                                      : ''
+                                  }
+                                  ${m.gameMode ? `<span class="lane-badge">${escapeHtml(m.gameMode)}</span>` : ''}
+                                  ${m.note ? `<span class="match-note">„${escapeHtml(m.note)}”</span>` : ''}
+                                  <span style="margin-left:auto;font-size:11px;color:var(--text-muted);">${formatDatePl(m.updatedAt)}</span>
+                                </div>
+                              `
+                              )
+                              .join('')}
+                          </div>
+                        `
+                          : ''
+                      }
                     </section>
                   `;
                 })()
@@ -485,6 +589,9 @@ export async function renderBuildDetailView(container, buildId, ctx) {
         build.myMatchResult = res.myMatchResult;
         build.winCount = res.winCount;
         build.lossCount = res.lossCount;
+        build.avgKda = res.avgKda;
+        build.recentMatches = res.recentMatches;
+        build.myMatch = res.myMatch;
         showToast(
           res.myMatchResult === 'win'
             ? 'Zapisano: wygrana tym buildem!'
@@ -500,6 +607,38 @@ export async function renderBuildDetailView(container, buildId, ctx) {
     };
     container.querySelector('#btn-match-win')?.addEventListener('click', () => handleMatchReport('win'));
     container.querySelector('#btn-match-loss')?.addEventListener('click', () => handleMatchReport('loss'));
+    container.querySelector('#btn-toggle-match-form')?.addEventListener('click', () => {
+      if (!state.user) return ctx.openLogin();
+      matchFormOpen = !matchFormOpen;
+      render();
+    });
+    container.querySelector('#match-detail-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!state.user) return ctx.openLogin();
+      const fd = new FormData(e.currentTarget);
+      try {
+        const res = await api.reportMatch(build.id, {
+          result: String(fd.get('result') || 'win'),
+          kills: fd.get('kills') === '' ? null : Number(fd.get('kills')),
+          deaths: fd.get('deaths') === '' ? null : Number(fd.get('deaths')),
+          assists: fd.get('assists') === '' ? null : Number(fd.get('assists')),
+          gameMode: String(fd.get('gameMode') || ''),
+          note: String(fd.get('note') || '').trim(),
+          hasDetails: true,
+        });
+        build.myMatchResult = res.myMatchResult;
+        build.winCount = res.winCount;
+        build.lossCount = res.lossCount;
+        build.avgKda = res.avgKda;
+        build.recentMatches = res.recentMatches;
+        build.myMatch = res.myMatch;
+        matchFormOpen = false;
+        showToast('Zapisano wynik gry z KDA i notatką!', 'success');
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
 
     container.querySelectorAll('[data-detail-react]').forEach((btn) => {
       btn.addEventListener('click', async () => {

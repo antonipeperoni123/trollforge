@@ -1,5 +1,8 @@
-const CACHE_PREFIX = 'trollforge_ddragon_v4_';
+const CACHE_PREFIX = 'trollforge_ddragon_v6_';
 const DEFAULT_VERSION_FALLBACK = '14.24.1';
+const CUSTOM_CHAMPION_ICONS = {
+  Ivern: '/img/ivern-custom.jpg',
+};
 
 const ROLE_LABELS_PL = {
   Fighter: 'Wojownik',
@@ -67,12 +70,22 @@ function stripHtml(html) {
     .trim();
 }
 
-function classifyItem(item) {
+function classifyItem(item, rawItemMap = {}) {
   const tags = Array.isArray(item.tags) ? item.tags : [];
   const totalGold = Number(item.gold?.total ?? 0);
   const isBoot = tags.includes('Boots');
-  const hasInto = Array.isArray(item.into) && item.into.length > 0;
-  const isCompleted = (!hasInto && totalGold >= 1500) || (isBoot && totalGold >= 900);
+  const intoList = Array.isArray(item.into) ? item.into : [];
+  // Ignore Ornn masterwork upgrades (>=7000), unpurchasable evolutions, and champion-locked items
+  const upgradesIntoPurchasable = intoList.some((nextId) => {
+    const numNext = Number(nextId);
+    if (!Number.isFinite(numNext) || numNext >= 7000) return false;
+    const nextRaw = rawItemMap[String(nextId)];
+    if (!nextRaw) return false;
+    if (nextRaw.gold?.purchasable !== true || nextRaw.inStore === false) return false;
+    if (nextRaw.requiredChampion || nextRaw.requiredAlly) return false;
+    return Number(nextRaw.gold?.total ?? 0) > totalGold;
+  });
+  const isCompleted = (!upgradesIntoPurchasable && totalGold >= 1500) || (isBoot && totalGold >= 900);
   const isStarter =
     !isBoot &&
     totalGold > 0 &&
@@ -180,7 +193,9 @@ function normalizeData(version, champJson, itemJson, runesJson, spellJson, isOff
       name: c.name,
       title: c.title,
       tags: Array.isArray(c.tags) ? c.tags : [],
-      iconUrl: `https://ddragon.leagueoflegends.com/cdn/${version}/img/champion/${c.image.full}`,
+      iconUrl:
+        CUSTOM_CHAMPION_ICONS[c.id] ||
+        `https://ddragon.leagueoflegends.com/cdn/${version}/img/champion/${c.image.full}`,
       splashUrl: `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${c.id}_0.jpg`,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, 'pl'));
@@ -190,12 +205,17 @@ function normalizeData(version, champJson, itemJson, runesJson, spellJson, isOff
     championsById[c.id] = c;
   }
 
+  const rawItemMap = itemJson.data || {};
   const allItemsById = {};
   const items = [];
 
-  for (const [id, raw] of Object.entries(itemJson.data || {})) {
+  for (const [id, raw] of Object.entries(rawItemMap)) {
     const numId = Number(id);
     const totalGold = Number(raw.gold?.total ?? 0);
+    const isSrMap = raw.maps ? raw.maps['11'] === true : true;
+    const isAramMap = raw.maps ? raw.maps['12'] === true : false;
+    const isAramOnly = !isSrMap && isAramMap;
+
     const normalized = {
       id: String(id),
       name: raw.name || `Przedmiot #${id}`,
@@ -205,11 +225,11 @@ function normalizeData(version, champJson, itemJson, runesJson, spellJson, isOff
       tags: Array.isArray(raw.tags) ? raw.tags : [],
       iconUrl: `https://ddragon.leagueoflegends.com/cdn/${version}/img/item/${raw.image?.full || `${id}.png`}`,
       stats: parseItemStats(raw),
-      ...classifyItem(raw),
+      isAramOnly,
+      ...classifyItem(raw, rawItemMap),
     };
     allItemsById[normalized.id] = normalized;
 
-    const isSrMap = raw.maps ? raw.maps['11'] === true : true;
     const isPurchasable = raw.gold ? raw.gold.purchasable === true : true;
     const inStore = raw.inStore !== false;
     const notChampLocked = !raw.requiredChampion && !raw.requiredAlly;
@@ -220,7 +240,14 @@ function normalizeData(version, champJson, itemJson, runesJson, spellJson, isOff
       !normalized.tags.includes('Vision') &&
       totalGold > 0;
 
-    if (isNormalRange && isSrMap && isPurchasable && inStore && notChampLocked && notTrinketOrConsumable) {
+    if (
+      isNormalRange &&
+      (isSrMap || isAramOnly) &&
+      isPurchasable &&
+      inStore &&
+      notChampLocked &&
+      notTrinketOrConsumable
+    ) {
       items.push(normalized);
     }
   }
@@ -688,6 +715,21 @@ export function formatRolePl(tag) {
 export function getTrollMeta(level) {
   const n = Math.min(5, Math.max(1, Number(level) || 3));
   return TROLL_META[n];
+}
+
+export function shortPatch(version) {
+  const parts = String(version || '').trim().split('.');
+  if (parts.length >= 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+    return `${parts[0]}.${parts[1]}`;
+  }
+  return String(version || '').trim();
+}
+
+export function isOutdatedPatch(buildPatch, currentVersion) {
+  const bp = shortPatch(buildPatch);
+  const cv = shortPatch(currentVersion);
+  if (!bp || !cv) return false;
+  return bp !== cv;
 }
 
 const STAT_DEFS = [

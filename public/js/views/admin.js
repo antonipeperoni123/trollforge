@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { getChampion } from '../ddragon.js';
-import { escapeHtml, formatDatePl, state } from '../state.js';
+import { escapeHtml, formatDatePl, formatDateTimePl, state } from '../state.js';
 import { renderTrollBadge } from '../components/buildCard.js';
 import { showToast } from '../components/toast.js';
 
@@ -28,21 +28,34 @@ export async function renderAdminView(container, ctx) {
   let builds = [];
   let comments = [];
   let reports = [];
+  let auditLogs = [];
   let showCreateUserForm = false;
 
   async function loadAll() {
-    const [ovRes, uRes, bRes, cRes, rRes] = await Promise.all([
+    const [ovRes, uRes, bRes, cRes, rRes, aRes] = await Promise.all([
       api.adminOverview(),
       api.adminGetUsers(userSearch),
       api.adminGetBuilds({ search: buildSearch, status: buildStatusFilter }),
       api.adminGetComments(commentSearch),
       api.adminGetReports(reportFilter),
+      api.adminGetAuditLogs().catch(() => ({ logs: [] })),
     ]);
+    if (ctx.isStale?.()) return;
     overview = ovRes.overview;
     users = uRes.users || [];
     builds = bRes.builds || [];
     comments = cRes.comments || [];
     reports = rRes.reports || [];
+    auditLogs = aRes.logs || [];
+  }
+
+  async function refreshAuditOnly() {
+    try {
+      const aRes = await api.adminGetAuditLogs();
+      auditLogs = aRes.logs || [];
+    } catch {
+      // ignore
+    }
   }
 
   async function refreshUsersOnly() {
@@ -104,47 +117,8 @@ export async function renderAdminView(container, ctx) {
     `;
   }
 
-  function renderUsersTab() {
+  function renderUsersTableOnly() {
     return `
-      <div class="toolbar" style="margin-bottom:14px;">
-        <input id="adm-user-search" class="input search-input" type="search" placeholder="Szukaj konta (nick, #tag, rola)..." value="${escapeHtml(userSearch)}" />
-        <button type="button" class="btn btn-primary btn-sm" id="btn-toggle-create-user">
-          ${showCreateUserForm ? 'Anuluj' : '+ Dodaj nowe konto'}
-        </button>
-      </div>
-
-      ${
-        showCreateUserForm
-          ? `
-          <form id="adm-create-user-form" class="panel admin-inline-form">
-            <h3 class="panel-title" style="font-size:15px;">Tworzenie konta</h3>
-            <div class="admin-form-row">
-              <div>
-                <label class="form-label">Nick / Login#Tag</label>
-                <input class="input" name="username" required minlength="3" maxlength="34" placeholder="np. GraczLoL" />
-              </div>
-              <div>
-                <label class="form-label">Tag</label>
-                <input class="input" name="riotTag" value="#EUNE" maxlength="9" />
-              </div>
-              <div>
-                <label class="form-label">Hasło</label>
-                <input class="input" name="password" type="password" required minlength="4" maxlength="100" placeholder="min. 4 znaki" />
-              </div>
-              <div>
-                <label class="form-label">Rola</label>
-                <select class="select" name="role">
-                  <option value="user">Użytkownik</option>
-                  <option value="admin">Administrator</option>
-                </select>
-              </div>
-              <button type="submit" class="btn btn-gold btn-sm" style="align-self:flex-end;">Utwórz konto</button>
-            </div>
-          </form>
-        `
-          : ''
-      }
-
       <div class="admin-table-wrap">
         <table class="admin-table">
           <thead>
@@ -223,20 +197,53 @@ export async function renderAdminView(container, ctx) {
     `;
   }
 
-  function renderBuildsTab() {
+  function renderUsersTab() {
     return `
       <div class="toolbar" style="margin-bottom:14px;">
-        <div class="toolbar-group" style="flex:1;">
-          <input id="adm-build-search" class="input search-input" type="search" placeholder="Szukaj builda (tytuł, postać, autor)..." value="${escapeHtml(buildSearch)}" />
-          <select id="adm-build-status" class="select">
-            <option value="" ${buildStatusFilter === '' ? 'selected' : ''}>Wszystkie statusy</option>
-            <option value="published" ${buildStatusFilter === 'published' ? 'selected' : ''}>Opublikowane</option>
-            <option value="draft" ${buildStatusFilter === 'draft' ? 'selected' : ''}>Szkice prywatne</option>
-          </select>
-        </div>
-        <span style="font-size:13px;color:var(--text-muted);">Wyników: ${builds.length}</span>
+        <input id="adm-user-search" class="input search-input" type="search" placeholder="Szukaj konta (nick, #tag, rola)..." value="${escapeHtml(userSearch)}" />
+        <button type="button" class="btn btn-primary btn-sm" id="btn-toggle-create-user">
+          ${showCreateUserForm ? 'Anuluj' : '+ Dodaj nowe konto'}
+        </button>
       </div>
 
+      ${
+        showCreateUserForm
+          ? `
+          <form id="adm-create-user-form" class="panel admin-inline-form">
+            <h3 class="panel-title" style="font-size:15px;">Tworzenie konta</h3>
+            <div class="admin-form-row">
+              <div>
+                <label class="form-label">Nick / Login#Tag</label>
+                <input class="input" name="username" required minlength="3" maxlength="34" placeholder="np. GraczLoL" />
+              </div>
+              <div>
+                <label class="form-label">Tag</label>
+                <input class="input" name="riotTag" value="#EUNE" maxlength="9" />
+              </div>
+              <div>
+                <label class="form-label">Hasło</label>
+                <input class="input" name="password" type="password" required minlength="6" maxlength="100" placeholder="min. 6 znaków" />
+              </div>
+              <div>
+                <label class="form-label">Rola</label>
+                <select class="select" name="role">
+                  <option value="user">Użytkownik</option>
+                  <option value="admin">Administrator</option>
+                </select>
+              </div>
+              <button type="submit" class="btn btn-gold btn-sm" style="align-self:flex-end;">Utwórz konto</button>
+            </div>
+          </form>
+        `
+          : ''
+      }
+
+      <div id="adm-tab-table">${renderUsersTableOnly()}</div>
+    `;
+  }
+
+  function renderBuildsTableOnly() {
+    return `
       <div class="admin-table-wrap">
         <table class="admin-table">
           <thead>
@@ -262,7 +269,7 @@ export async function renderAdminView(container, ctx) {
                               ${champ ? `<img src="${escapeHtml(champ.iconUrl)}" alt="" style="width:34px;height:34px;border-radius:7px;border:1px solid var(--gold);" />` : ''}
                               <div>
                                 <a href="#/build/${b.id}" style="font-weight:700;color:var(--gold-bright);">${escapeHtml(b.title)}</a>
-                                <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(champ?.name || b.championId)} • ${escapeHtml(b.lane)} ${b.isFeatured ? '• <span style="color:#facc15;font-weight:800;">👑 Polecane</span>' : ''}</div>
+                                <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(champ?.name || b.championId)} • ${escapeHtml(b.lane)} ${b.patchVersion ? `• P.${escapeHtml(b.patchVersion)}` : ''} ${b.isFeatured ? '• <span style="color:#facc15;font-weight:800;">👑 Polecane</span>' : ''}</div>
                               </div>
                             </div>
                           </td>
@@ -277,6 +284,7 @@ export async function renderAdminView(container, ctx) {
                                   ? `<button type="button" class="btn ${b.isFeatured ? 'btn-gold' : 'btn-outline'} btn-xs" data-adm-feat="${b.id}" data-next-feat="${b.isFeatured ? '0' : '1'}">${b.isFeatured ? '👑 Odepnij' : '👑 Poleć'}</button>`
                                   : ''
                               }
+                              <button type="button" class="btn btn-outline btn-xs" data-adm-edit-build="${b.id}">Edytuj</button>
                               <button type="button" class="btn ${b.status === 'draft' ? 'btn-success' : 'btn-ghost'} btn-xs" data-adm-bstatus="${b.id}" data-next-status="${b.status === 'draft' ? 'published' : 'draft'}">
                                 ${b.status === 'draft' ? 'Opublikuj' : 'Ukryj'}
                               </button>
@@ -295,13 +303,26 @@ export async function renderAdminView(container, ctx) {
     `;
   }
 
-  function renderCommentsTab() {
+  function renderBuildsTab() {
     return `
       <div class="toolbar" style="margin-bottom:14px;">
-        <input id="adm-comment-search" class="input search-input" type="search" placeholder="Szukaj komentarza (treść, autor, build)..." value="${escapeHtml(commentSearch)}" />
-        <span style="font-size:13px;color:var(--text-muted);">Wyników: ${comments.length}</span>
+        <div class="toolbar-group" style="flex:1;">
+          <input id="adm-build-search" class="input search-input" type="search" placeholder="Szukaj builda (tytuł, postać, autor, patch)..." value="${escapeHtml(buildSearch)}" />
+          <select id="adm-build-status" class="select">
+            <option value="" ${buildStatusFilter === '' ? 'selected' : ''}>Wszystkie statusy</option>
+            <option value="published" ${buildStatusFilter === 'published' ? 'selected' : ''}>Opublikowane</option>
+            <option value="draft" ${buildStatusFilter === 'draft' ? 'selected' : ''}>Szkice prywatne</option>
+          </select>
+        </div>
+        <span id="adm-build-count" style="font-size:13px;color:var(--text-muted);">Wyników: ${builds.length}</span>
       </div>
 
+      <div id="adm-tab-table">${renderBuildsTableOnly()}</div>
+    `;
+  }
+
+  function renderCommentsTableOnly() {
+    return `
       <div class="admin-table-wrap">
         <table class="admin-table">
           <thead>
@@ -330,6 +351,57 @@ export async function renderAdminView(container, ctx) {
                     )
                     .join('')
                 : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:24px;">Brak komentarzy.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderCommentsTab() {
+    return `
+      <div class="toolbar" style="margin-bottom:14px;">
+        <input id="adm-comment-search" class="input search-input" type="search" placeholder="Szukaj komentarza (treść, autor, build)..." value="${escapeHtml(commentSearch)}" />
+        <span id="adm-comment-count" style="font-size:13px;color:var(--text-muted);">Wyników: ${comments.length}</span>
+      </div>
+
+      <div id="adm-tab-table">${renderCommentsTableOnly()}</div>
+    `;
+  }
+
+  function renderAuditTab() {
+    return `
+      <div class="toolbar" style="margin-bottom:14px;">
+        <span style="font-size:13px;color:var(--text-soft);">Ostatnie działania administracyjne i moderacyjne (maks. 120 wpisów).</span>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-adm-audit-refresh">↻ Odśwież dziennik</button>
+      </div>
+
+      <div class="admin-table-wrap">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>Data</th>
+              <th>Administrator</th>
+              <th>Akcja</th>
+              <th>Szczegóły</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              auditLogs.length
+                ? auditLogs
+                    .map(
+                      (log) => `
+                      <tr>
+                        <td style="font-size:12px;color:var(--text-muted);white-space:nowrap;">${formatDateTimePl(log.createdAt)}</td>
+                        <td><strong style="color:var(--gold-bright);">${escapeHtml(log.actorName)}</strong></td>
+                        <td><span class="audit-action-pill">${escapeHtml(log.action)}</span></td>
+                        <td style="white-space:normal;">${escapeHtml(log.summary)}</td>
+                      </tr>
+                    `
+                    )
+                    .join('')
+                : `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:24px;">Brak wpisów w dzienniku.</td></tr>`
             }
           </tbody>
         </table>
@@ -406,102 +478,7 @@ export async function renderAdminView(container, ctx) {
     `;
   }
 
-  function render() {
-    let tabContent = '';
-    if (activeTab === 'users') tabContent = renderUsersTab();
-    else if (activeTab === 'builds') tabContent = renderBuildsTab();
-    else if (activeTab === 'comments') tabContent = renderCommentsTab();
-    else tabContent = renderReportsTab();
-
-    container.innerHTML = `
-      <section class="hero-card">
-        <div class="hero-inner">
-          <div>
-            <div class="hero-eyebrow" style="color: var(--troll);">🛡 Administracja TrollForge</div>
-            <h1 class="hero-title">Panel Admina</h1>
-            <p class="hero-subtitle">
-              Zalogowano jako <strong>${escapeHtml(state.user.username)}${escapeHtml(state.user.riotTag)}</strong>.
-              Zarządzaj kontami, polecanymi buildami, zgłoszeniami i komentarzami.
-            </p>
-          </div>
-          <button type="button" class="btn btn-outline btn-sm" id="btn-adm-refresh">↻ Odśwież</button>
-        </div>
-        <div style="position:relative;z-index:1;margin-top:20px;">
-          ${renderStats()}
-        </div>
-      </section>
-
-      <div class="tabs">
-        <button type="button" class="tab-btn ${activeTab === 'users' ? 'active' : ''}" data-adm-tab="users">
-          Konta użytkowników <span class="tab-count">${overview?.totalUsers ?? users.length}</span>
-        </button>
-        <button type="button" class="tab-btn ${activeTab === 'builds' ? 'active' : ''}" data-adm-tab="builds">
-          Moderacja buildów <span class="tab-count">${overview?.totalBuilds ?? builds.length}</span>
-        </button>
-        <button type="button" class="tab-btn ${activeTab === 'comments' ? 'active' : ''}" data-adm-tab="comments">
-          Moderacja komentarzy <span class="tab-count">${overview?.totalComments ?? comments.length}</span>
-        </button>
-        <button type="button" class="tab-btn ${activeTab === 'reports' ? 'active' : ''}" data-adm-tab="reports">
-          🚩 Zgłoszenia <span class="tab-count" style="${(overview?.openReports || 0) > 0 ? 'background:rgba(239,68,68,0.45);color:#fff;' : ''}">${overview?.openReports || 0}</span>
-        </button>
-      </div>
-
-      ${tabContent}
-    `;
-
-    container.querySelector('#btn-adm-refresh')?.addEventListener('click', async () => {
-      await loadAll();
-      render();
-      showToast('Dane panelu odświeżone.', 'info');
-    });
-
-    container.querySelectorAll('[data-adm-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeTab = btn.dataset.admTab;
-        render();
-      });
-    });
-
-    // Users tab handlers
-    let uTimer = null;
-    container.querySelector('#adm-user-search')?.addEventListener('input', (e) => {
-      userSearch = e.target.value;
-      clearTimeout(uTimer);
-      uTimer = setTimeout(async () => {
-        await refreshUsersOnly();
-        render();
-        const inp = container.querySelector('#adm-user-search');
-        if (inp) {
-          inp.focus();
-          inp.setSelectionRange(inp.value.length, inp.value.length);
-        }
-      }, 220);
-    });
-
-    container.querySelector('#btn-toggle-create-user')?.addEventListener('click', () => {
-      showCreateUserForm = !showCreateUserForm;
-      render();
-    });
-
-    container.querySelector('#adm-create-user-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.currentTarget);
-      try {
-        await api.adminCreateUser({
-          username: String(fd.get('username') || '').trim(),
-          riotTag: String(fd.get('riotTag') || '#EUNE').trim(),
-          password: String(fd.get('password') || ''),
-          role: String(fd.get('role') || 'user'),
-        });
-        showCreateUserForm = false;
-        showToast('Nowe konto zostało utworzone!', 'success');
-        await refreshUsersOnly();
-        render();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    });
-
+  function bindTableActions() {
     container.querySelectorAll('[data-adm-role]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const uid = Number(btn.dataset.admRole);
@@ -512,7 +489,7 @@ export async function renderAdminView(container, ctx) {
             nextRole === 'admin' ? 'Nadano uprawnienia administratora.' : 'Odebrano uprawnienia administratora.',
             'success'
           );
-          await refreshUsersOnly();
+          await Promise.all([refreshUsersOnly(), refreshAuditOnly()]);
           render();
         } catch (err) {
           showToast(err.message, 'error');
@@ -533,7 +510,7 @@ export async function renderAdminView(container, ctx) {
         try {
           await api.adminSetBan(uid, shouldBan, reason);
           showToast(shouldBan ? 'Konto zostało zbanowane.' : 'Konto zostało odbanowane.', 'success');
-          await refreshUsersOnly();
+          await Promise.all([refreshUsersOnly(), refreshAuditOnly()]);
           render();
         } catch (err) {
           showToast(err.message, 'error');
@@ -545,10 +522,11 @@ export async function renderAdminView(container, ctx) {
       btn.addEventListener('click', async () => {
         const uid = Number(btn.dataset.admPass);
         const uname = btn.dataset.uname;
-        const newPass = prompt(`Wpisz nowe hasło dla konta ${uname} (min. 4 znaki):`);
+        const newPass = prompt(`Wpisz nowe hasło dla konta ${uname} (min. 6 znaków):`);
         if (newPass === null) return;
         try {
           await api.adminResetPassword(uid, newPass);
+          await refreshAuditOnly();
           showToast(`Hasło dla ${uname} zostało zmienione.`, 'success');
         } catch (err) {
           showToast(err.message, 'error');
@@ -573,40 +551,30 @@ export async function renderAdminView(container, ctx) {
       });
     });
 
-    // Builds tab handlers
-    let bTimer = null;
-    container.querySelector('#adm-build-search')?.addEventListener('input', (e) => {
-      buildSearch = e.target.value;
-      clearTimeout(bTimer);
-      bTimer = setTimeout(async () => {
-        await refreshBuildsOnly();
-        render();
-        const inp = container.querySelector('#adm-build-search');
-        if (inp) {
-          inp.focus();
-          inp.setSelectionRange(inp.value.length, inp.value.length);
-        }
-      }, 220);
-    });
-
-    container.querySelector('#adm-build-status')?.addEventListener('change', async (e) => {
-      buildStatusFilter = e.target.value;
-      await refreshBuildsOnly();
-      render();
-    });
-
     container.querySelectorAll('[data-adm-feat]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const bid = Number(btn.dataset.admFeat);
         const nextFeat = btn.dataset.nextFeat === '1';
         try {
           await api.adminSetFeatured(bid, nextFeat);
-          await refreshBuildsOnly();
+          await Promise.all([refreshBuildsOnly(), refreshAuditOnly()]);
           showToast(
             nextFeat ? '👑 Build przypięty jako Polecany!' : 'Build odpięty z Polecanych.',
             'success'
           );
           render();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-adm-edit-build]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const bid = Number(btn.dataset.admEditBuild);
+        try {
+          const res = await api.getBuild(bid);
+          ctx.openEditBuild(res.build);
         } catch (err) {
           showToast(err.message, 'error');
         }
@@ -620,7 +588,7 @@ export async function renderAdminView(container, ctx) {
         try {
           await api.updateBuildStatus(bid, nextStatus);
           await ctx.refreshStats();
-          await refreshBuildsOnly();
+          await Promise.all([refreshBuildsOnly(), refreshAuditOnly()]);
           showToast(
             nextStatus === 'published' ? 'Build opublikowany.' : 'Build cofnięty do szkicu.',
             'success'
@@ -649,28 +617,12 @@ export async function renderAdminView(container, ctx) {
       });
     });
 
-    // Comments tab handlers
-    let cTimer = null;
-    container.querySelector('#adm-comment-search')?.addEventListener('input', (e) => {
-      commentSearch = e.target.value;
-      clearTimeout(cTimer);
-      cTimer = setTimeout(async () => {
-        await refreshCommentsOnly();
-        render();
-        const inp = container.querySelector('#adm-comment-search');
-        if (inp) {
-          inp.focus();
-          inp.setSelectionRange(inp.value.length, inp.value.length);
-        }
-      }, 220);
-    });
-
     container.querySelectorAll('[data-adm-del-comment]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const cid = Number(btn.dataset.admDelComment);
         try {
           await api.deleteComment(cid);
-          await refreshCommentsOnly();
+          await Promise.all([refreshCommentsOnly(), refreshAuditOnly()]);
           showToast('Komentarz usunięty.', 'info');
           render();
         } catch (err) {
@@ -678,6 +630,171 @@ export async function renderAdminView(container, ctx) {
         }
       });
     });
+  }
+
+  function render() {
+    let tabContent = '';
+    if (activeTab === 'users') tabContent = renderUsersTab();
+    else if (activeTab === 'builds') tabContent = renderBuildsTab();
+    else if (activeTab === 'comments') tabContent = renderCommentsTab();
+    else if (activeTab === 'audit') tabContent = renderAuditTab();
+    else tabContent = renderReportsTab();
+
+    container.innerHTML = `
+      <section class="hero-card">
+        <div class="hero-inner">
+          <div>
+            <div class="hero-eyebrow" style="color: var(--troll);">🛡 Administracja TrollForge</div>
+            <h1 class="hero-title">Panel Admina</h1>
+            <p class="hero-subtitle">
+              Zalogowano jako <strong>${escapeHtml(state.user.username)}${escapeHtml(state.user.riotTag)}</strong>.
+              Zarządzaj kontami, buildami, zgłoszeniami, dziennikiem zmian i kopiami bazy SQLite.
+            </p>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-gold btn-sm" id="btn-adm-backup">⬇ Pobierz backup .db</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-adm-refresh">↻ Odśwież</button>
+          </div>
+        </div>
+        <div style="position:relative;z-index:1;margin-top:20px;">
+          ${renderStats()}
+        </div>
+      </section>
+
+      <div class="tabs">
+        <button type="button" class="tab-btn ${activeTab === 'users' ? 'active' : ''}" data-adm-tab="users">
+          Konta użytkowników <span class="tab-count">${overview?.totalUsers ?? users.length}</span>
+        </button>
+        <button type="button" class="tab-btn ${activeTab === 'builds' ? 'active' : ''}" data-adm-tab="builds">
+          Moderacja buildów <span class="tab-count">${overview?.totalBuilds ?? builds.length}</span>
+        </button>
+        <button type="button" class="tab-btn ${activeTab === 'comments' ? 'active' : ''}" data-adm-tab="comments">
+          Moderacja komentarzy <span class="tab-count">${overview?.totalComments ?? comments.length}</span>
+        </button>
+        <button type="button" class="tab-btn ${activeTab === 'reports' ? 'active' : ''}" data-adm-tab="reports">
+          🚩 Zgłoszenia <span class="tab-count" style="${(overview?.openReports || 0) > 0 ? 'background:rgba(239,68,68,0.45);color:#fff;' : ''}">${overview?.openReports || 0}</span>
+        </button>
+        <button type="button" class="tab-btn ${activeTab === 'audit' ? 'active' : ''}" data-adm-tab="audit">
+          📜 Dziennik <span class="tab-count">${auditLogs.length}</span>
+        </button>
+      </div>
+
+      ${tabContent}
+    `;
+
+    container.querySelector('#btn-adm-backup')?.addEventListener('click', () => {
+      const a = document.createElement('a');
+      a.href = '/api/admin/backup';
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('Rozpoczęto pobieranie kopii bazy SQLite (.db)!', 'success');
+      setTimeout(async () => {
+        await refreshAuditOnly();
+        if (activeTab === 'audit') render();
+      }, 900);
+    });
+
+    container.querySelector('#btn-adm-refresh')?.addEventListener('click', async () => {
+      await loadAll();
+      render();
+      showToast('Dane panelu odświeżone.', 'info');
+    });
+
+    container.querySelector('#btn-adm-audit-refresh')?.addEventListener('click', async () => {
+      await refreshAuditOnly();
+      render();
+      showToast('Dziennik odświeżony.', 'info');
+    });
+
+    container.querySelectorAll('[data-adm-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.admTab;
+        render();
+      });
+    });
+
+    // Users tab handlers (partial table update for smooth search)
+    let uTimer = null;
+    container.querySelector('#adm-user-search')?.addEventListener('input', (e) => {
+      userSearch = e.target.value;
+      clearTimeout(uTimer);
+      uTimer = setTimeout(async () => {
+        await refreshUsersOnly();
+        const wrap = container.querySelector('#adm-tab-table');
+        if (wrap) {
+          wrap.innerHTML = renderUsersTableOnly();
+          bindTableActions();
+        }
+      }, 200);
+    });
+
+    container.querySelector('#btn-toggle-create-user')?.addEventListener('click', () => {
+      showCreateUserForm = !showCreateUserForm;
+      render();
+    });
+
+    container.querySelector('#adm-create-user-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget);
+      try {
+        await api.adminCreateUser({
+          username: String(fd.get('username') || '').trim(),
+          riotTag: String(fd.get('riotTag') || '#EUNE').trim(),
+          password: String(fd.get('password') || ''),
+          role: String(fd.get('role') || 'user'),
+        });
+        showCreateUserForm = false;
+        showToast('Nowe konto zostało utworzone!', 'success');
+        await Promise.all([refreshUsersOnly(), refreshAuditOnly()]);
+        render();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    // Builds tab handlers (partial table update for smooth search)
+    let bTimer = null;
+    container.querySelector('#adm-build-search')?.addEventListener('input', (e) => {
+      buildSearch = e.target.value;
+      clearTimeout(bTimer);
+      bTimer = setTimeout(async () => {
+        await refreshBuildsOnly();
+        const wrap = container.querySelector('#adm-tab-table');
+        const cnt = container.querySelector('#adm-build-count');
+        if (wrap) {
+          wrap.innerHTML = renderBuildsTableOnly();
+          bindTableActions();
+        }
+        if (cnt) cnt.textContent = `Wyników: ${builds.length}`;
+      }, 200);
+    });
+
+    container.querySelector('#adm-build-status')?.addEventListener('change', async (e) => {
+      buildStatusFilter = e.target.value;
+      await refreshBuildsOnly();
+      render();
+    });
+
+    // Comments tab handlers (partial table update for smooth search)
+    let cTimer = null;
+    container.querySelector('#adm-comment-search')?.addEventListener('input', (e) => {
+      commentSearch = e.target.value;
+      clearTimeout(cTimer);
+      cTimer = setTimeout(async () => {
+        await refreshCommentsOnly();
+        const wrap = container.querySelector('#adm-tab-table');
+        const cnt = container.querySelector('#adm-comment-count');
+        if (wrap) {
+          wrap.innerHTML = renderCommentsTableOnly();
+          bindTableActions();
+        }
+        if (cnt) cnt.textContent = `Wyników: ${comments.length}`;
+      }, 200);
+    });
+
+    bindTableActions();
 
     // Reports tab handlers
     container.querySelectorAll('[data-rep-filter]').forEach((btn) => {
@@ -694,7 +811,7 @@ export async function renderAdminView(container, ctx) {
         const nextSt = btn.dataset.nextSt;
         try {
           await api.adminUpdateReport(rid, nextSt);
-          await refreshReportsOnly();
+          await Promise.all([refreshReportsOnly(), refreshAuditOnly()]);
           showToast(nextSt === 'resolved' ? 'Zgłoszenie rozwiązane.' : 'Zgłoszenie odrzucone.', 'success');
           render();
         } catch (err) {
@@ -708,7 +825,7 @@ export async function renderAdminView(container, ctx) {
         const rid = Number(btn.dataset.admRepRm);
         try {
           await api.adminDeleteReport(rid);
-          await refreshReportsOnly();
+          await Promise.all([refreshReportsOnly(), refreshAuditOnly()]);
           showToast('Wpis usunięty.', 'info');
           render();
         } catch (err) {
@@ -744,8 +861,10 @@ export async function renderAdminView(container, ctx) {
   container.innerHTML = `<div class="loading-screen"><div class="spinner"></div><p>Ładowanie Panelu Admina...</p></div>`;
   try {
     await loadAll();
+    if (ctx.isStale?.()) return;
     render();
   } catch (err) {
+    if (ctx.isStale?.()) return;
     container.innerHTML = `<div class="empty-state"><h3>Błąd panelu admina</h3><p>${escapeHtml(err.message)}</p></div>`;
   }
 }

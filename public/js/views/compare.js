@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { computeBuildStats, getChampion, getItem, getKeystone, getSpell } from '../ddragon.js';
 import { escapeHtml } from '../state.js';
 import { renderTrollBadge } from '../components/buildCard.js';
+import { showToast } from '../components/toast.js';
 
 const COMPARE_STATS = [
   { key: 'ap', label: 'Moc um. (AP)', suffix: '', color: '#c084fc' },
@@ -23,14 +24,16 @@ const COMPARE_STATS = [
   { key: 'mana', label: 'Mana', suffix: '', color: '#60a5fa' },
 ];
 
-export async function renderCompareView(container, initialParam = null) {
+export async function renderCompareView(container, initialParam = null, ctx = {}) {
   container.innerHTML = `<div class="loading-screen"><div class="spinner"></div><p>Ładowanie buildów do porównania...</p></div>`;
 
   let builds = [];
   try {
     const res = await api.getBuilds({ sort: 'popular' });
+    if (ctx.isStale?.()) return;
     builds = res.builds || [];
   } catch (err) {
+    if (ctx.isStale?.()) return;
     container.innerHTML = `<div class="empty-state"><h3>Błąd ładowania</h3><p>${escapeHtml(err.message)}</p></div>`;
     return;
   }
@@ -137,6 +140,7 @@ export async function renderCompareView(container, initialParam = null) {
         <select id="cmp-select-a" class="select" style="flex:1;min-width:220px;">${optionsHtml(idA)}</select>
         <button type="button" class="btn btn-outline btn-sm" id="btn-cmp-swap" title="Zamień miejscami">⇄</button>
         <select id="cmp-select-b" class="select" style="flex:1;min-width:220px;">${optionsHtml(idB)}</select>
+        <button type="button" class="btn btn-gold btn-sm" id="btn-cmp-copy" title="Kopiuj link do tego porównania">🔗 Link</button>
       </section>
 
       <div class="compare-grid">
@@ -182,19 +186,38 @@ export async function renderCompareView(container, initialParam = null) {
       </section>
     `;
 
+    const syncUrl = () => {
+      try {
+        history.replaceState(null, '', `#/compare/${idA}/${idB}`);
+      } catch {
+        // ignore
+      }
+    };
     container.querySelector('#cmp-select-a')?.addEventListener('change', (e) => {
       idA = Number(e.target.value);
+      syncUrl();
       render();
     });
     container.querySelector('#cmp-select-b')?.addEventListener('change', (e) => {
       idB = Number(e.target.value);
+      syncUrl();
       render();
     });
     container.querySelector('#btn-cmp-swap')?.addEventListener('click', () => {
       const tmp = idA;
       idA = idB;
       idB = tmp;
+      syncUrl();
       render();
+    });
+    container.querySelector('#btn-cmp-copy')?.addEventListener('click', async () => {
+      const link = `${window.location.origin}/#/compare/${idA}/${idB}`;
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast('Link do porównania skopiowany do schowka!', 'success');
+      } catch {
+        showToast(link, 'info');
+      }
     });
   }
 

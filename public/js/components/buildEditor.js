@@ -8,9 +8,11 @@ import {
   getChampion,
   getItem,
   getTrollMeta,
+  isOutdatedPatch,
   renderStatsChipsHtml,
+  shortPatch,
 } from '../ddragon.js';
-import { escapeHtml, state } from '../state.js';
+import { escapeHtml, normalizeText, state } from '../state.js';
 import { showToast } from './toast.js';
 
 export function openBuildEditor({
@@ -38,12 +40,18 @@ export function openBuildEditor({
   const defaultSecondaryPerks = (secTreeObj?.slots || []).slice(1, 3).map((row) => row[0]?.id || null).filter(Boolean);
   const defaultShards = STAT_SHARD_ROWS.map((row) => row[0].key);
 
+  const currentPatchShort = shortPatch(gd.version || '');
+  const existingPatch = existingBuild?.patchVersion || '';
+  const hasOlderPatch = Boolean(existingBuild && existingPatch && isOutdatedPatch(existingPatch, gd.version));
+  let updatePatchOnSave = true;
+
   const seedRunes = seed?.runes || {};
   const draft = {
     championId: defaultChamp,
     title: seed?.title || '',
     lane: seed?.lane || 'MID',
     trollLevel: seed?.trollLevel || 3,
+    patchVersion: existingBuild ? existingPatch : currentPatchShort,
     items: seed?.items
       ? Array.from({ length: 6 }, (_, i) => seed.items[i] || null)
       : Array(6).fill(null),
@@ -88,6 +96,11 @@ export function openBuildEditor({
   let champSearch = '';
   let saving = false;
   let errorMsg = '';
+  let isDirty = false;
+
+  function markDirty() {
+    isDirty = true;
+  }
 
   function getActiveArray() {
     if (slotSection === 'starter') return draft.starterItems;
@@ -95,20 +108,35 @@ export function openBuildEditor({
     return draft.items;
   }
 
-  function close() {
+  function forceClose() {
     root.innerHTML = '';
     document.removeEventListener('keydown', onEsc);
   }
 
+  function requestClose() {
+    if (isDirty && !saving) {
+      if (!confirm('Masz niezapisane zmiany w buildzie. Czy na pewno chcesz zamknąć kreator?')) {
+        return;
+      }
+    }
+    forceClose();
+  }
+
   function onEsc(e) {
-    if (e.key === 'Escape') close();
+    if (e.key === 'Escape') requestClose();
   }
   document.addEventListener('keydown', onEsc);
 
   function getFilteredItems() {
-    const q = itemSearch.trim().toLowerCase();
+    const q = normalizeText(itemSearch).trim();
     return gd.items.filter((item) => {
-      if (q && !item.name.toLowerCase().includes(q) && !item.description.toLowerCase().includes(q)) {
+      if (item.isAramOnly && draft.lane !== 'ARAM' && itemCategory !== 'all') {
+        return false;
+      }
+      if (
+        q &&
+        !normalizeText(`${item.name} ${item.plaintext || ''} ${item.description || ''}`).includes(q)
+      ) {
         return false;
       }
       if (itemCategory === 'starter') return item.isStarter || item.gold <= 500;
@@ -153,6 +181,7 @@ export function openBuildEditor({
       used.add(candidate);
     }
     draft.items = Array.from({ length: 6 }, (_, i) => picked[i] || null);
+    markDirty();
     renderItemsArea();
   }
 
@@ -164,6 +193,7 @@ export function openBuildEditor({
     draft.items[activeSlot] = draft.items[next];
     draft.items[next] = tmp;
     activeSlot = next;
+    markDirty();
     renderItemsArea();
   }
 
@@ -235,6 +265,7 @@ export function openBuildEditor({
           const idx = Number(btn.dataset.clearSlot);
           arr[idx] = null;
           activeSlot = idx;
+          markDirty();
           renderItemsArea();
         });
       });
@@ -301,6 +332,7 @@ export function openBuildEditor({
             }
 
             arr[activeSlot] = id;
+            markDirty();
             const nextEmpty = arr.findIndex((x, i) => i > activeSlot && !x);
             if (nextEmpty !== -1) {
               activeSlot = nextEmpty;
@@ -314,18 +346,27 @@ export function openBuildEditor({
     }
   }
 
-  function renderChampSelect() {
+  function renderChampSelect({ autoSelectFirst = false } = {}) {
     const sel = root.querySelector('#ed-champion');
     const preview = root.querySelector('#ed-champ-preview');
     if (!sel) return;
-    const q = champSearch.trim().toLowerCase();
+    const q = normalizeText(champSearch).trim();
     const list = gd.champions.filter(
       (c) =>
         !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.id.toLowerCase().includes(q) ||
-        c.title.toLowerCase().includes(q)
+        normalizeText(`${c.name} ${c.id} ${c.title}`).includes(q)
     );
+    if (q) {
+      list.sort((a, b) => {
+        const aStarts = normalizeText(a.name).startsWith(q) ? 0 : 1;
+        const bStarts = normalizeText(b.name).startsWith(q) ? 0 : 1;
+        return aStarts - bStarts || a.name.localeCompare(b.name, 'pl');
+      });
+    }
+    if (autoSelectFirst && q && list.length > 0 && !list.some((c) => c.id === draft.championId)) {
+      draft.championId = list[0].id;
+      markDirty();
+    }
     const hasCurrent = list.some((c) => c.id === draft.championId);
     const currentChamp = getChampion(draft.championId);
     const finalOptions = hasCurrent || !currentChamp ? list : [currentChamp, ...list];
@@ -436,9 +477,14 @@ export function openBuildEditor({
         b.addEventListener('click', () => {
           const rIdx = Number(b.dataset.pminorRow);
           const id = Number(b.dataset.pminorId);
-          const arr = Array.from({ length: 3 }, (_, i) => draft.runes.primaryPerks[i] || null);
-          arr[rIdx] = id;
-          draft.runes.primaryPerks = arr.filter(Boolean);
+          const minorRows = activePrimary.slots.slice(1, 4);
+          const pickedByRow = minorRows.map((row) => {
+            const rowIds = new Set(row.map((r) => r.id));
+            return draft.runes.primaryPerks.find((pid) => rowIds.has(pid)) || row[0]?.id || null;
+          });
+          pickedByRow[rIdx] = id;
+          draft.runes.primaryPerks = pickedByRow.filter(Boolean);
+          markDirty();
           renderRunesAndSpells();
         });
       });
@@ -502,6 +548,7 @@ export function openBuildEditor({
             if (next.length > 2) next = next.slice(next.length - 2);
             draft.runes.secondaryPerks = next;
           }
+          markDirty();
           renderRunesAndSpells();
         });
       });
@@ -558,10 +605,53 @@ export function openBuildEditor({
     }
   }
 
+  function validateSkillMatrixChange(levels, idx, nextSkill) {
+    const candidate = [...levels];
+    candidate[idx] = nextSkill;
+
+    const counts = { Q: 0, W: 0, E: 0, R: 0 };
+    for (let i = 0; i < candidate.length; i++) {
+      const lvl = i + 1;
+      const sk = candidate[i];
+      if (!sk) continue;
+      counts[sk] = (counts[sk] || 0) + 1;
+      if (sk === 'R') {
+        if (lvl < 6) {
+          return { ok: false, error: 'Superumiejętność (R) można rozwinąć dopiero od 6. poziomu.' };
+        }
+        if (counts.R > 3) {
+          return { ok: false, error: 'Superumiejętność (R) może mieć maksymalnie 3 punkty.' };
+        }
+        if (lvl <= 10 && counts.R > 1) {
+          return { ok: false, error: 'Drugi punkt w R jest dostępny dopiero od 11. poziomu.' };
+        }
+        if (lvl <= 15 && counts.R > 2) {
+          return { ok: false, error: 'Trzeci punkt w R jest dostępny dopiero od 16. poziomu.' };
+        }
+      } else {
+        if (counts[sk] > 5) {
+          return { ok: false, error: `Umiejętność ${sk} może mieć maksymalnie 5 punktów.` };
+        }
+        const maxAtLvl = Math.min(5, Math.ceil(lvl / 2));
+        if (counts[sk] > maxAtLvl) {
+          return {
+            ok: false,
+            error: `Na ${lvl}. poziomie umiejętność ${sk} może mieć maksymalnie ${maxAtLvl} pkt (obecnie: ${counts[sk]}).`,
+          };
+        }
+      }
+    }
+    return { ok: true, counts };
+  }
+
   function renderSkillMatrix() {
     const el = root.querySelector('#ed-skill-matrix');
     if (!el) return;
     const rows = ['Q', 'W', 'E', 'R'];
+    const totals = { Q: 0, W: 0, E: 0, R: 0 };
+    for (const sk of draft.skillLevels) {
+      if (totals[sk] !== undefined) totals[sk] += 1;
+    }
     el.innerHTML = `
       <div class="skill-matrix">
         <div class="skill-matrix-head">
@@ -584,13 +674,30 @@ export function openBuildEditor({
           )
           .join('')}
       </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--text-muted);">
+        <span>Punkty: <strong class="skill-q">Q ${totals.Q}/5</strong> • <strong class="skill-w">W ${totals.W}/5</strong> • <strong class="skill-e">E ${totals.E}/5</strong> • <strong class="skill-r">R ${totals.R}/3</strong></span>
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-reset-skills">Resetuj z priorytetu</button>
+      </div>
     `;
     el.querySelectorAll('[data-slvl]').forEach((b) => {
       b.addEventListener('click', () => {
         const idx = Number(b.dataset.slvl);
-        draft.skillLevels[idx] = b.dataset.skey;
+        const nextSkill = b.dataset.skey;
+        if (draft.skillLevels[idx] === nextSkill) return;
+        const check = validateSkillMatrixChange(draft.skillLevels, idx, nextSkill);
+        if (!check.ok) {
+          showToast(check.error, 'error');
+          return;
+        }
+        draft.skillLevels[idx] = nextSkill;
+        markDirty();
         renderSkillMatrix();
       });
+    });
+    el.querySelector('#btn-reset-skills')?.addEventListener('click', () => {
+      draft.skillLevels = generateSkillLevels(draft.skillOrder);
+      markDirty();
+      renderSkillMatrix();
     });
   }
 
@@ -608,14 +715,26 @@ export function openBuildEditor({
       return;
     }
 
+    if (targetStatus === 'published' && draft.items.filter(Boolean).length === 0) {
+      errorMsg = 'Opublikowany build musi zawierać co najmniej 1 przedmiot.';
+      updateErrorBox();
+      return;
+    }
+
     saving = true;
     errorMsg = '';
     updateErrorBox();
     setSavingButtons(true);
 
     try {
+      const nextPatchVersion = existingBuild
+        ? hasOlderPatch && updatePatchOnSave
+          ? currentPatchShort
+          : existingPatch
+        : currentPatchShort;
       const payload = {
         ...draft,
+        patchVersion: nextPatchVersion,
         starterItems: draft.starterItems.filter(Boolean),
         situationalItems: draft.situationalItems.filter(Boolean),
         status: targetStatus,
@@ -623,7 +742,8 @@ export function openBuildEditor({
       const res = existingBuild
         ? await api.updateBuild(existingBuild.id, payload)
         : await api.createBuild(payload);
-      close();
+      isDirty = false;
+      forceClose();
       showToast(
         targetStatus === 'published'
           ? 'Build zapisany i opublikowany dla społeczności!'
@@ -805,6 +925,13 @@ export function openBuildEditor({
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" id="editor-cancel">Anuluj</button>
           <div class="toolbar-group">
+            ${
+              hasOlderPatch
+                ? `<label class="toggle-chip" style="padding:6px 10px;font-size:12px;"><input type="checkbox" id="ed-update-patch" checked /><span>Zaktualizuj patch (${escapeHtml(existingPatch)} → ${escapeHtml(currentPatchShort)})</span></label>`
+                : currentPatchShort
+                  ? `<span class="patch-pill">Patch ${escapeHtml(existingBuild ? existingPatch || currentPatchShort : currentPatchShort)}</span>`
+                  : ''
+            }
             <button type="button" class="btn btn-outline" data-save-status="draft">
               Zapisz jako prywatny szkic
             </button>
@@ -817,32 +944,42 @@ export function openBuildEditor({
     </div>
   `;
 
-  root.querySelector('#editor-close')?.addEventListener('click', close);
-  root.querySelector('#editor-cancel')?.addEventListener('click', close);
+  root.querySelector('#editor-close')?.addEventListener('click', requestClose);
+  root.querySelector('#editor-cancel')?.addEventListener('click', requestClose);
   root.querySelector('#editor-backdrop')?.addEventListener('click', (e) => {
-    if (e.target.id === 'editor-backdrop') close();
+    if (e.target.id === 'editor-backdrop') requestClose();
+  });
+
+  root.querySelector('#ed-title')?.addEventListener('input', markDirty);
+  root.querySelector('#ed-guide')?.addEventListener('input', markDirty);
+  root.querySelector('#ed-update-patch')?.addEventListener('change', (e) => {
+    updatePatchOnSave = e.target.checked;
   });
 
   root.querySelector('#ed-champ-search')?.addEventListener('input', (e) => {
     champSearch = e.target.value;
-    renderChampSelect();
+    renderChampSelect({ autoSelectFirst: true });
   });
 
   root.querySelector('#ed-champion')?.addEventListener('change', (e) => {
     draft.championId = e.target.value;
+    markDirty();
     renderChampSelect();
   });
 
   root.querySelectorAll('[data-lane]').forEach((btn) => {
     btn.addEventListener('click', () => {
       draft.lane = btn.dataset.lane;
+      markDirty();
       root.querySelectorAll('[data-lane]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderItemsArea();
     });
   });
 
   root.querySelectorAll('[data-troll-lvl]').forEach((btn) => {
     btn.addEventListener('click', () => {
       draft.trollLevel = Number(btn.dataset.trollLvl);
+      markDirty();
       root
         .querySelectorAll('[data-troll-lvl]')
         .forEach((b) => b.classList.toggle('active', b === btn));
@@ -853,6 +990,7 @@ export function openBuildEditor({
     btn.addEventListener('click', () => {
       draft.skillOrder = btn.dataset.skill;
       draft.skillLevels = generateSkillLevels(draft.skillOrder);
+      markDirty();
       root.querySelectorAll('[data-skill]').forEach((b) => b.classList.toggle('active', b === btn));
       renderSkillMatrix();
     });
@@ -869,6 +1007,7 @@ export function openBuildEditor({
         showToast('Możesz wybrać maksymalnie 5 tagów.', 'error');
         return;
       }
+      markDirty();
       btn.classList.toggle('troll-active', draft.tags.includes(tag));
     });
   });

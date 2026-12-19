@@ -54,8 +54,11 @@ export const api = {
   deleteBuild: (id) => request(`/api/builds/${id}`, { method: 'DELETE' }),
   toggleVote: (id) => request(`/api/builds/${id}/vote`, { method: 'POST' }),
   toggleBookmark: (id) => request(`/api/builds/${id}/bookmark`, { method: 'POST' }),
-  reportMatch: (id, result) =>
-    request(`/api/builds/${id}/match`, { method: 'POST', body: { result } }),
+  reportMatch: (id, payload) =>
+    request(`/api/builds/${id}/match`, {
+      method: 'POST',
+      body: typeof payload === 'string' ? { result: payload } : payload,
+    }),
   addComment: (id, body) =>
     request(`/api/builds/${id}/comments`, { method: 'POST', body: { body } }),
   deleteComment: (id) => request(`/api/comments/${id}`, { method: 'DELETE' }),
@@ -97,4 +100,5 @@ export const api = {
   adminUpdateReport: (id, status) =>
     request(`/api/admin/reports/${id}`, { method: 'PATCH', body: { status } }),
   adminDeleteReport: (id) => request(`/api/admin/reports/${id}`, { method: 'DELETE' }),
+  adminGetAuditLogs: () => request('/api/admin/audit'),
 };

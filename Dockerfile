@@ -4,6 +4,7 @@ WORKDIR /app
 
 COPY package.json server.mjs db.mjs ./
 COPY public ./public
+COPY scripts ./scripts
 
 RUN mkdir -p /app/data && chown -R node:node /app
 

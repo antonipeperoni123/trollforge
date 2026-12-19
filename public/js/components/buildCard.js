@@ -1,5 +1,14 @@
-import { getChampion, getItem, getKeystone, getRuneTree, getSpell, getTrollMeta } from '../ddragon.js';
-import { escapeHtml } from '../state.js';
+import {
+  getChampion,
+  getItem,
+  getKeystone,
+  getRuneTree,
+  getSpell,
+  getTrollMeta,
+  isOutdatedPatch,
+  shortPatch,
+} from '../ddragon.js';
+import { escapeHtml, formatDatePl, renderAvatarHtml, state } from '../state.js';
 
 export function renderTrollBadge(level) {
   const meta = getTrollMeta(level);
@@ -7,11 +16,14 @@ export function renderTrollBadge(level) {
   return `<span class="troll-badge" style="color: ${meta.color};" title="${escapeHtml(meta.desc)}">${skulls} ${escapeHtml(meta.label)}</span>`;
 }
 
-export function renderBuildCard(build, { showOwnerActions = false, currentUserId = null } = {}) {
+export function renderBuildCard(build, { showOwnerActions = false, currentUserId = null, isAdmin = false } = {}) {
   const champ = getChampion(build.championId);
   const champName = champ ? champ.name : build.championId;
   const champIcon = champ ? champ.iconUrl : '';
   const isOwner = currentUserId && Number(build.authorId) === Number(currentUserId);
+  const canManage = Boolean(isOwner || isAdmin);
+  const patchShort = shortPatch(build.patchVersion);
+  const outdated = isOutdatedPatch(build.patchVersion, state.gameData?.version);
 
   const itemsHtml = (build.items || Array(6).fill(null))
     .slice(0, 6)
@@ -64,7 +76,7 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
     : '';
 
   const ownerControlsHtml =
-    showOwnerActions && isOwner
+    showOwnerActions && canManage
       ? `
       <div class="owner-actions">
         ${
@@ -122,6 +134,8 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
             ${build.isFeatured ? `<span class="featured-badge">👑 Polecane</span>` : ''}
             <strong>${escapeHtml(champName)}</strong>
             <span class="lane-badge">${escapeHtml(build.lane)}</span>
+            ${patchShort ? `<span class="patch-pill ${outdated ? 'outdated' : ''}" title="${outdated ? 'Build utworzony na starszym patchu' : 'Aktualny patch'}">P.${escapeHtml(patchShort)}</span>` : ''}
+            ${build.createdAt ? `<span class="date-meta-pill" title="Data dodania builda">📅 ${formatDatePl(build.createdAt)}</span>` : ''}
             ${wrHtml}
             ${
               showOwnerActions || build.status === 'draft'
@@ -142,8 +156,9 @@ export function renderBuildCard(build, { showOwnerActions = false, currentUserId
       ${reactionsHtml}
 
       <div class="build-card-footer">
-        <a href="#/user/${encodeURIComponent(build.authorName)}" class="author-info author-link">
-          ${escapeHtml(build.authorName)} <span class="tag">${escapeHtml(build.authorTag || '')}</span>
+        <a href="#/user/${encodeURIComponent(build.authorName)}" class="author-info author-link author-with-avatar">
+          ${renderAvatarHtml(build.authorName, build.authorAvatar, 'author-avatar-xs')}
+          <span>${escapeHtml(build.authorName)} <span class="tag">${escapeHtml(build.authorTag || '')}</span></span>
         </a>
         <div class="card-stats-actions">
           ${

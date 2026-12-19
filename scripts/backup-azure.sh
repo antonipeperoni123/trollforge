@@ -15,9 +15,12 @@ mkdir -p "${BACKUP_DIR}"
 cd "${APP_DIR}"
 
 # Bezpieczny online backup SQLite (działa poprawnie w trybie WAL bez zatrzymywania strony)
+trap 'docker compose exec -T app rm -f /tmp/tf-backup.db >/dev/null 2>&1 || true' EXIT
+docker compose exec -T app rm -f /tmp/tf-backup.db
 docker compose exec -T app node -e "
 const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync(process.env.DB_PATH || '/app/data/trollbuilds.db');
+db.exec('PRAGMA busy_timeout = 5000');
 db.exec(\"VACUUM INTO '/tmp/tf-backup.db'\");
 db.close();
 "

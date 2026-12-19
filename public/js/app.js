@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { loadGameData } from './ddragon.js';
-import { escapeHtml, navigate, parseRoute, state } from './state.js';
+import { escapeHtml, navigate, parseRoute, renderAvatarHtml, state } from './state.js';
 import { openAuthModal } from './components/authModal.js';
 import { openAccountModal } from './components/accountModal.js';
 import { openBuildEditor } from './components/buildEditor.js';
@@ -63,15 +63,14 @@ function renderAuthWidget() {
   syncAdminNavLink();
   if (!authWidgetEl) return;
   if (state.user) {
-    const initial = (state.user.username || '?')[0].toUpperCase();
     authWidgetEl.innerHTML = `
       <a href="${state.user.isAdmin ? '#/admin' : '#/my-builds'}" class="user-pill" title="${state.user.isAdmin ? 'Panel Admina' : 'Moje buildy'}">
-        <span class="user-avatar">${escapeHtml(initial)}</span>
+        ${renderAvatarHtml(state.user.username, state.user.avatarChampion, 'user-avatar')}
         <span style="font-weight:700;">${escapeHtml(state.user.username)}</span>
         <span class="user-tag">${escapeHtml(state.user.riotTag)}</span>
         ${state.user.isAdmin ? `<span class="admin-badge">ADMIN</span>` : ''}
       </a>
-      <button type="button" class="btn btn-ghost btn-xs" id="btn-account-settings" title="Ustawienia konta (tag i hasło)">⚙</button>
+      <button type="button" class="btn btn-ghost btn-xs" id="btn-account-settings" title="Ustawienia konta i profilu">⚙</button>
       <button type="button" class="btn btn-ghost btn-xs" id="btn-logout">Wyloguj</button>
     `;
     authWidgetEl.querySelector('#btn-account-settings')?.addEventListener('click', () => {
@@ -179,8 +178,30 @@ const ctx = {
   openEditBuild,
 };
 
+let routeToken = 0;
+let routeCleanup = null;
+
 async function renderCurrentRoute() {
   if (!mainEl) return;
+  if (routeCleanup) {
+    try {
+      routeCleanup();
+    } catch {
+      // ignore cleanup error
+    }
+    routeCleanup = null;
+  }
+  const myToken = ++routeToken;
+  const routeCtx = {
+    ...ctx,
+    isStale: () => myToken !== routeToken,
+    onCleanup: (fn) => {
+      if (myToken === routeToken && typeof fn === 'function') {
+        routeCleanup = fn;
+      }
+    },
+  };
+
   state.currentRoute = parseRoute(window.location.hash);
   updateNavActive();
 
@@ -188,23 +209,23 @@ async function renderCurrentRoute() {
   if (name === 'champions') {
     renderChampionsView(mainEl);
   } else if (name === 'champion') {
-    await renderChampionDetailView(mainEl, param, ctx);
+    await renderChampionDetailView(mainEl, param, routeCtx);
   } else if (name === 'explore') {
-    await renderExploreView(mainEl, ctx);
+    await renderExploreView(mainEl, routeCtx);
   } else if (name === 'roulette') {
-    await renderRouletteView(mainEl, ctx);
+    await renderRouletteView(mainEl, routeCtx);
   } else if (name === 'leaderboard') {
-    await renderLeaderboardView(mainEl);
+    await renderLeaderboardView(mainEl, routeCtx);
   } else if (name === 'compare') {
-    await renderCompareView(mainEl, param);
+    await renderCompareView(mainEl, param, routeCtx);
   } else if (name === 'user') {
-    await renderUserProfileView(mainEl, param);
+    await renderUserProfileView(mainEl, param, routeCtx);
   } else if (name === 'my-builds') {
-    await renderMyBuildsView(mainEl, ctx);
+    await renderMyBuildsView(mainEl, routeCtx);
   } else if (name === 'build') {
-    await renderBuildDetailView(mainEl, param, ctx);
+    await renderBuildDetailView(mainEl, param, routeCtx);
   } else if (name === 'admin') {
-    await renderAdminView(mainEl, ctx);
+    await renderAdminView(mainEl, routeCtx);
   } else {
     renderChampionsView(mainEl);
   }
@@ -325,6 +346,7 @@ async function bootstrap() {
 
   state.gameData = gd;
   state.user = meRes.user || null;
+  state.demoAvailable = Boolean(meRes.demoAvailable);
 
   if (patchBadgeEl) {
     patchBadgeEl.textContent = gd.isOfflineFallback

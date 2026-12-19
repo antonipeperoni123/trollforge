@@ -8,6 +8,8 @@ import {
   loginUser,
   getUserBySessionToken,
   deleteSession,
+  purgeExpiredSessions,
+  hasDemoAccount,
   listPublishedBuilds,
   listUserBuilds,
   getChampionBuildStats,
@@ -42,6 +44,9 @@ import {
   adminDeleteReport,
   updateOwnProfile,
   changeOwnPassword,
+  recordAuditLog,
+  adminListAuditLogs,
+  createBackupSnapshot,
 } from './db.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -57,7 +62,40 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://ddragon.leagueoflegends.com; connect-src 'self' https://ddragon.leagueoflegends.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
 };
+
+const CHAMPION_DISPLAY_NAMES = {
+  MonkeyKing: 'Wukong',
+  LeeSin: 'Lee Sin',
+  MasterYi: 'Master Yi',
+  MissFortune: 'Miss Fortune',
+  TwistedFate: 'Twisted Fate',
+  XinZhao: 'Xin Zhao',
+  AurelionSol: 'Aurelion Sol',
+  ChoGath: "Cho'Gath",
+  Chogath: "Cho'Gath",
+  DrMundo: 'Dr. Mundo',
+  JarvanIV: 'Jarvan IV',
+  Kaisa: "Kai'Sa",
+  Khazix: "Kha'Zix",
+  KogMaw: "Kog'Maw",
+  KSante: "K'Sante",
+  RekSai: "Rek'Sai",
+  Renata: 'Renata Glasc',
+  TahmKench: 'Tahm Kench',
+  Velkoz: "Vel'Koz",
+  Belveth: "Bel'Veth",
+  Nunu: 'Nunu i Willump',
+  Leblanc: 'LeBlanc',
+  FiddleSticks: 'Fiddlesticks',
+};
+
+function formatChampDisplayName(champId) {
+  const id = String(champId || '');
+  return CHAMPION_DISPLAY_NAMES[id] || id;
+}
 
 const rateBuckets = new Map();
 
@@ -92,6 +130,10 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref();
 
+setInterval(() => {
+  purgeExpiredSessions();
+}, 60 * 60 * 1000).unref();
+
 function isHttpsRequest(req) {
   if (FORCE_SECURE_COOKIE) return true;
   if (TRUST_PROXY) {
@@ -123,7 +165,13 @@ function parseCookies(header) {
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) result[key] = decodeURIComponent(val);
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val);
+      } catch {
+        result[key] = val;
+      }
+    }
   }
   return result;
 }
@@ -213,24 +261,47 @@ function serveStatic(req, res, pathname) {
   }
 
   let filePath = candidate;
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+  let stat = null;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    stat = null;
+  }
+  if (!stat || stat.isDirectory()) {
     const ext = path.extname(relPath);
     if (!ext) {
       filePath = path.join(PUBLIC_DIR, 'index.html');
+      stat = fs.statSync(filePath);
     } else {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Not Found');
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
+      res.end(req.method === 'HEAD' ? undefined : 'Not Found');
       return;
     }
   }
 
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_TYPES[ext] || 'application/octet-stream';
+  const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+  const noCacheExts = new Set(['.html', '.js', '.mjs', '.css']);
+  const cacheControl = noCacheExts.has(ext) ? 'no-cache' : 'public, max-age=3600';
+
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl, ...SECURITY_HEADERS });
+    res.end();
+    return;
+  }
+
   res.writeHead(200, {
     'Content-Type': mime,
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+    'Content-Length': stat.size,
+    ETag: etag,
+    'Cache-Control': cacheControl,
     ...SECURITY_HEADERS,
   });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
   fs.createReadStream(filePath).pipe(res);
 }
 
@@ -243,8 +314,27 @@ async function handleApi(req, res, url) {
   const sessionToken = cookies[SESSION_COOKIE] || null;
   const user = sessionToken ? getUserBySessionToken(sessionToken) : null;
 
+  // CSRF Origin check for mutating requests
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    const originHeader = req.headers.origin;
+    if (originHeader && req.headers.host) {
+      let originHost = '';
+      try {
+        originHost = new URL(String(originHeader)).host.toLowerCase();
+      } catch {
+        throw new AppError(403, 'Nieprawidłowe źródło żądania.');
+      }
+      if (originHost !== String(req.headers.host).toLowerCase()) {
+        throw new AppError(403, 'Nieprawidłowe źródło żądania.');
+      }
+    }
+  }
+
   // Lightweight rate limiting
-  if (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register')) {
+  if (
+    (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register')) ||
+    (method === 'PATCH' && pathname === '/api/auth/password')
+  ) {
     checkRateLimit('auth', ip, 25, 15 * 60 * 1000);
   } else if (
     method !== 'GET' &&
@@ -262,7 +352,7 @@ async function handleApi(req, res, url) {
 
   // Auth
   if (method === 'GET' && pathname === '/api/auth/me') {
-    return sendJson(res, 200, { user });
+    return sendJson(res, 200, { user, demoAvailable: hasDemoAccount() });
   }
 
   if (method === 'POST' && pathname === '/api/auth/register') {
@@ -293,7 +383,12 @@ async function handleApi(req, res, url) {
     const authUser = requireAuth(user);
     const body = await readJsonBody(req);
     const result = changeOwnPassword(authUser.id, body);
-    return sendJson(res, 200, result);
+    return sendJson(
+      res,
+      200,
+      { ok: true },
+      { 'Set-Cookie': makeSessionCookie(result.token, isSecure) }
+    );
   }
 
   // Build stats & personal builds
@@ -335,6 +430,16 @@ async function handleApi(req, res, url) {
     const authUser = requireAuth(user);
     const body = await readJsonBody(req);
     const build = updateBuildStatus(authUser.id, buildStatusMatch[1], body.status, Boolean(authUser.isAdmin));
+    if (authUser.isAdmin && Number(build.authorId) !== Number(authUser.id)) {
+      recordAuditLog({
+        actorId: authUser.id,
+        actorName: authUser.username,
+        action: 'build_status',
+        targetType: 'build',
+        targetId: build.id,
+        summary: `Zmienił status builda „${build.title}” na ${build.status}`,
+      });
+    }
     return sendJson(res, 200, { build });
   }
 
@@ -356,7 +461,7 @@ async function handleApi(req, res, url) {
   if (buildMatchRoute && method === 'POST') {
     const authUser = requireAuth(user);
     const body = await readJsonBody(req);
-    const result = reportMatchResult(authUser.id, buildMatchRoute[1], body.result);
+    const result = reportMatchResult(authUser.id, buildMatchRoute[1], body);
     return sendJson(res, 200, result);
   }
 
@@ -394,12 +499,43 @@ async function handleApi(req, res, url) {
     if (method === 'PUT') {
       const authUser = requireAuth(user);
       const body = await readJsonBody(req);
-      const build = updateBuild(authUser.id, buildId, body);
+      const build = updateBuild(authUser.id, buildId, body, Boolean(authUser.isAdmin));
+      if (authUser.isAdmin && Number(build.authorId) !== Number(authUser.id)) {
+        recordAuditLog({
+          actorId: authUser.id,
+          actorName: authUser.username,
+          action: 'build_edit',
+          targetType: 'build',
+          targetId: build.id,
+          summary: `Edytował build „${build.title}” (autor: ${build.authorName})`,
+        });
+      }
       return sendJson(res, 200, { build });
     }
     if (method === 'DELETE') {
       const authUser = requireAuth(user);
+      let existingTitle = `#${buildId}`;
+      let existingAuthorId = null;
+      if (authUser.isAdmin) {
+        try {
+          const ex = getBuildById(buildId, authUser.id, true);
+          existingTitle = ex.title;
+          existingAuthorId = ex.authorId;
+        } catch {
+          // ignore
+        }
+      }
       const result = deleteBuild(authUser.id, buildId, Boolean(authUser.isAdmin));
+      if (authUser.isAdmin && existingAuthorId !== authUser.id) {
+        recordAuditLog({
+          actorId: authUser.id,
+          actorName: authUser.username,
+          action: 'build_delete',
+          targetType: 'build',
+          targetId: Number(buildId),
+          summary: `Usunął build „${existingTitle}”`,
+        });
+      }
       return sendJson(res, 200, result);
     }
   }
@@ -408,6 +544,16 @@ async function handleApi(req, res, url) {
   if (commentDeleteMatch && method === 'DELETE') {
     const authUser = requireAuth(user);
     const result = deleteComment(authUser.id, commentDeleteMatch[1], Boolean(authUser.isAdmin));
+    if (authUser.isAdmin) {
+      recordAuditLog({
+        actorId: authUser.id,
+        actorName: authUser.username,
+        action: 'comment_delete',
+        targetType: 'comment',
+        targetId: Number(commentDeleteMatch[1]),
+        summary: `Usunął komentarz #${commentDeleteMatch[1]}`,
+      });
+    }
     return sendJson(res, 200, result);
   }
 
@@ -442,6 +588,14 @@ async function handleApi(req, res, url) {
     if (method === 'POST' && pathname === '/api/admin/users') {
       const body = await readJsonBody(req);
       const created = adminCreateUser(body);
+      recordAuditLog({
+        actorId: adminUser.id,
+        actorName: adminUser.username,
+        action: 'user_create',
+        targetType: 'user',
+        targetId: created.id,
+        summary: `Utworzył konto ${created.username}${created.riotTag} (${created.role})`,
+      });
       return sendJson(res, 201, { user: created });
     }
 
@@ -449,6 +603,14 @@ async function handleApi(req, res, url) {
     if (userRoleMatch && method === 'PATCH') {
       const body = await readJsonBody(req);
       const updated = adminSetUserRole(adminUser.id, userRoleMatch[1], body.role);
+      recordAuditLog({
+        actorId: adminUser.id,
+        actorName: adminUser.username,
+        action: 'user_role',
+        targetType: 'user',
+        targetId: updated.id,
+        summary: `Ustawił rolę ${updated.role} dla ${updated.username}${updated.riotTag}`,
+      });
       return sendJson(res, 200, { user: updated });
     }
 
@@ -456,6 +618,16 @@ async function handleApi(req, res, url) {
     if (userBanMatch && method === 'PATCH') {
       const body = await readJsonBody(req);
       const updated = adminSetUserBan(adminUser.id, userBanMatch[1], body.isBanned, body.reason || '');
+      recordAuditLog({
+        actorId: adminUser.id,
+        actorName: adminUser.username,
+        action: updated.isBanned ? 'user_ban' : 'user_unban',
+        targetType: 'user',
+        targetId: updated.id,
+        summary: updated.isBanned
+          ? `Zbanował ${updated.username}${updated.riotTag}${updated.banReason ? ` (${updated.banReason})` : ''}`
+          : `Odbanował ${updated.username}${updated.riotTag}`,
+      });
       return sendJson(res, 200, { user: updated });
     }
 
@@ -463,12 +635,28 @@ async function handleApi(req, res, url) {
     if (userPassMatch && method === 'PATCH') {
       const body = await readJsonBody(req);
       const result = adminResetUserPassword(userPassMatch[1], body.password);
-      return sendJson(res, 200, result);
+      recordAuditLog({
+        actorId: adminUser.id,
+        actorName: adminUser.username,
+        action: 'user_password_reset',
+        targetType: 'user',
+        targetId: Number(userPassMatch[1]),
+        summary: `Zresetował hasło dla ${result.username || `#${userPassMatch[1]}`}`,
+      });
+      return sendJson(res, 200, { ok: true });
     }
 
     const userDelMatch = pathname.match(/^\/api\/admin\/users\/(\d+)$/);
     if (userDelMatch && method === 'DELETE') {
       const result = adminDeleteUser(adminUser.id, userDelMatch[1]);
+      recordAuditLog({
+        actorId: adminUser.id,
+        actorName: adminUser.username,
+        action: 'user_delete',
+        targetType: 'user',
+        targetId: Number(userDelMatch[1]),
+        summary: `Usunął konto #${userDelMatch[1]}`,
+      });
       return sendJson(res, 200, result);
     }
 
@@ -489,6 +677,14 @@ async function handleApi(req, res, url) {
     if (buildFeaturedMatch && method === 'PATCH') {
       const body = await readJsonBody(req);
       const build = adminSetBuildFeatured(buildFeaturedMatch[1], Boolean(body.isFeatured));
+      recordAuditLog({
+        actorId: adminUser.id,
+        actorName: adminUser.username,
+        action: 'build_feature',
+        targetType: 'build',
+        targetId: build.id,
+        summary: `${build.isFeatured ? 'Przypiął jako Polecane' : 'Odpiął z Polecanych'}: „${build.title}”`,
+      });
       return sendJson(res, 200, { build });
     }
 
@@ -502,12 +698,63 @@ async function handleApi(req, res, url) {
       if (method === 'PATCH') {
         const body = await readJsonBody(req);
         const report = adminUpdateReportStatus(reportIdMatch[1], body.status);
+        recordAuditLog({
+          actorId: adminUser.id,
+          actorName: adminUser.username,
+          action: 'report_update',
+          targetType: 'report',
+          targetId: report.id,
+          summary: `Zmienił status zgłoszenia #${report.id} na ${report.status}`,
+        });
         return sendJson(res, 200, { report });
       }
       if (method === 'DELETE') {
         const result = adminDeleteReport(reportIdMatch[1]);
+        recordAuditLog({
+          actorId: adminUser.id,
+          actorName: adminUser.username,
+          action: 'report_delete',
+          targetType: 'report',
+          targetId: Number(reportIdMatch[1]),
+          summary: `Usunął wpis zgłoszenia #${reportIdMatch[1]}`,
+        });
         return sendJson(res, 200, result);
       }
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/audit') {
+      return sendJson(res, 200, { logs: adminListAuditLogs(120) });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/backup') {
+      const snapPath = createBackupSnapshot();
+      const stat = fs.statSync(snapPath);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      recordAuditLog({
+        actorId: adminUser.id,
+        actorName: adminUser.username,
+        action: 'db_backup',
+        targetType: 'system',
+        summary: `Pobrał kopię bazy danych (${Math.round(stat.size / 1024)} KB)`,
+      });
+      res.writeHead(200, {
+        'Content-Type': 'application/x-sqlite3',
+        'Content-Disposition': `attachment; filename="trollforge-backup-${stamp}.db"`,
+        'Content-Length': stat.size,
+        'Cache-Control': 'no-store',
+        ...SECURITY_HEADERS,
+      });
+      const stream = fs.createReadStream(snapPath);
+      const cleanup = () => {
+        fs.unlink(snapPath, () => {});
+      };
+      stream.on('close', cleanup);
+      stream.on('error', () => {
+        cleanup();
+        res.destroy();
+      });
+      stream.pipe(res);
+      return;
     }
   }
 
@@ -523,7 +770,7 @@ function escapeHtmlAttr(str) {
     .replace(/'/g, '&#39;');
 }
 
-function serveOpenGraphBuild(res, buildId) {
+function serveOpenGraphBuild(req, res, buildId) {
   const id = Number(buildId);
   let build = null;
   try {
@@ -533,21 +780,23 @@ function serveOpenGraphBuild(res, buildId) {
   }
 
   if (!build || build.status !== 'published') {
-    res.writeHead(302, { Location: `/#/build/${encodeURIComponent(buildId)}` });
+    res.writeHead(302, { Location: `/#/build/${encodeURIComponent(buildId)}`, ...SECURITY_HEADERS });
     res.end();
     return;
   }
 
+  const champLabel = formatChampDisplayName(build.championId);
   const totalGames = Number(build.winCount || 0) + Number(build.lossCount || 0);
   const wrPart =
     totalGames > 0
       ? ` • ${Math.round((build.winCount / totalGames) * 100)}% WR (${totalGames} gier)`
       : '';
+  const patchPart = build.patchVersion ? ` • Patch ${build.patchVersion}` : '';
   const guidePart = build.guide
     ? ` — ${build.guide.replace(/\s+/g, ' ').slice(0, 140)}`
     : '';
-  const ogTitle = `${build.title} — ${build.championId} (${build.lane}) | TrollForge`;
-  const ogDesc = `${'🔥'.repeat(build.trollLevel)} Troll ${build.trollLevel}/5 • Autor: ${build.authorName}${build.authorTag}${wrPart}${guidePart}`;
+  const ogTitle = `${build.title} — ${champLabel} (${build.lane}) | TrollForge`;
+  const ogDesc = `${'🔥'.repeat(build.trollLevel)} Troll ${build.trollLevel}/5 • Autor: ${build.authorName}${build.authorTag}${patchPart}${wrPart}${guidePart}`;
   const ogImage = `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${encodeURIComponent(build.championId)}_0.jpg`;
   const targetHash = `/#/build/${build.id}`;
 
@@ -576,10 +825,11 @@ function serveOpenGraphBuild(res, buildId) {
 
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(html),
     'Cache-Control': 'public, max-age=120',
     ...SECURITY_HEADERS,
   });
-  res.end(html);
+  res.end(req.method === 'HEAD' ? undefined : html);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -589,11 +839,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) {
       await handleApi(req, res, url);
     } else if (ogMatch && (req.method === 'GET' || req.method === 'HEAD')) {
-      serveOpenGraphBuild(res, ogMatch[1]);
+      serveOpenGraphBuild(req, res, ogMatch[1]);
     } else if (req.method === 'GET' || req.method === 'HEAD') {
       serveStatic(req, res, url.pathname);
     } else {
-      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
       res.end('Method Not Allowed');
     }
   } catch (err) {

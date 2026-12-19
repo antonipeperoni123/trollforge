@@ -1,9 +1,29 @@
+import { getChampion } from './ddragon.js';
+
 export const state = {
   user: null,
+  demoAvailable: false,
   gameData: null,
   stats: {},
   currentRoute: { name: 'champions', param: null },
 };
+
+export function normalizeText(str) {
+  return String(str ?? '')
+    .toLowerCase()
+    .replace(/ł/g, 'l')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+export function renderAvatarHtml(username, avatarChampion, className = 'user-avatar') {
+  const champ = avatarChampion ? getChampion(avatarChampion) : null;
+  if (champ?.iconUrl) {
+    return `<span class="${className} has-img"><img src="${escapeHtml(champ.iconUrl)}" alt="${escapeHtml(champ.name)}" class="avatar-champ-img" /></span>`;
+  }
+  const initial = (username || '?')[0].toUpperCase();
+  return `<span class="${className}">${escapeHtml(initial)}</span>`;
+}
 
 export function escapeHtml(value) {
   return String(value ?? '')
@@ -23,6 +43,20 @@ export function formatDatePl(sqliteDateStr) {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
+  });
+}
+
+export function formatDateTimePl(sqliteDateStr) {
+  if (!sqliteDateStr) return '';
+  const normalized = sqliteDateStr.includes('T') ? sqliteDateStr : `${sqliteDateStr.replace(' ', 'T')}Z`;
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return sqliteDateStr;
+  return d.toLocaleString('pl-PL', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
   });
 }
 

@@ -1,15 +1,17 @@
 import { api } from '../api.js';
 import { getChampion } from '../ddragon.js';
-import { escapeHtml, state } from '../state.js';
+import { escapeHtml, renderAvatarHtml, state } from '../state.js';
 import { renderBuildCard } from '../components/buildCard.js';
 
-export async function renderLeaderboardView(container) {
+export async function renderLeaderboardView(container, ctx = {}) {
   container.innerHTML = `<div class="loading-screen"><div class="spinner"></div><p>Ładowanie rankingu TrollForge...</p></div>`;
 
   let data = null;
   try {
     data = await api.getLeaderboard();
+    if (ctx.isStale?.()) return;
   } catch (err) {
+    if (ctx.isStale?.()) return;
     container.innerHTML = `<div class="empty-state"><h3>Błąd ładowania rankingu</h3><p>${escapeHtml(err.message)}</p></div>`;
     return;
   }
@@ -29,8 +31,9 @@ export async function renderLeaderboardView(container) {
                 <div class="ranked-card-wrap">
                   <div class="rank-medal rank-${idx < 3 ? idx + 1 : 'other'}">#${idx + 1}</div>
                   ${renderBuildCard(b, {
-                    showOwnerActions: Boolean(state.user && b.authorId === state.user.id),
+                    showOwnerActions: Boolean(state.user && (b.authorId === state.user.id || state.user.isAdmin)),
                     currentUserId: state.user?.id ?? null,
+                    isAdmin: Boolean(state.user?.isAdmin),
                   })}
                 </div>
               `
@@ -47,8 +50,9 @@ export async function renderLeaderboardView(container) {
                 <div class="ranked-card-wrap">
                   <div class="rank-medal rank-shame">💀 #${idx + 1}</div>
                   ${renderBuildCard(b, {
-                    showOwnerActions: Boolean(state.user && b.authorId === state.user.id),
+                    showOwnerActions: Boolean(state.user && (b.authorId === state.user.id || state.user.isAdmin)),
                     currentUserId: state.user?.id ?? null,
+                    isAdmin: Boolean(state.user?.isAdmin),
                   })}
                 </div>
               `
@@ -77,7 +81,8 @@ export async function renderLeaderboardView(container) {
                     <tr>
                       <td><strong style="color:${idx < 3 ? 'var(--gold-bright)' : 'var(--text-muted)'};">#${idx + 1}</strong></td>
                       <td>
-                        <a href="#/user/${encodeURIComponent(c.username)}" class="author-link">
+                        <a href="#/user/${encodeURIComponent(c.username)}" class="author-link author-with-avatar">
+                          ${renderAvatarHtml(c.username, c.avatarChampion, 'author-avatar-xs')}
                           <strong>${escapeHtml(c.username)}</strong>
                           <span style="color:var(--text-muted);font-size:12px;"> ${escapeHtml(c.riotTag)}</span>
                         </a>

@@ -22,7 +22,11 @@ export async function renderMyBuildsView(container, ctx) {
       </section>
       <div class="empty-state">
         <h3>Wymagane logowanie</h3>
-        <p>Nie jesteś zalogowany. Zaloguj się na swoje konto (lub konto testowe <strong>SzalonyTeemo</strong> / <code>troll123</code>), aby zobaczyć zapisane buildy.</p>
+        <p>${
+          state.demoAvailable
+            ? 'Nie jesteś zalogowany. Zaloguj się na swoje konto (lub konto testowe <strong>SzalonyTeemo</strong> / <code>troll123</code>), aby zobaczyć zapisane buildy.'
+            : 'Nie jesteś zalogowany. Zaloguj się na swoje konto, aby zobaczyć zapisane buildy.'
+        }</p>
       </div>
     `;
     container.querySelector('#btn-my-login')?.addEventListener('click', () => ctx.openLogin('login'));
@@ -39,9 +43,11 @@ export async function renderMyBuildsView(container, ctx) {
     loading = true;
     try {
       const res = await api.getMine();
+      if (ctx.isStale?.()) return;
       authored = res.authored || [];
       bookmarked = res.bookmarked || [];
     } catch (err) {
+      if (ctx.isStale?.()) return;
       console.error(err);
       authored = [];
       bookmarked = [];
@@ -145,5 +151,6 @@ export async function renderMyBuildsView(container, ctx) {
 
   renderContent();
   await fetchMine();
+  if (ctx.isStale?.()) return;
   renderContent();
 }

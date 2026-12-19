@@ -27,9 +27,11 @@ export async function renderChampionDetailView(container, championId, ctx) {
     loading = true;
     try {
       const pubRes = await api.getBuilds({ championId: champ.id, sort });
+      if (ctx.isStale?.()) return;
       communityBuilds = pubRes.builds || [];
       if (state.user) {
         const mineRes = await api.getMine();
+        if (ctx.isStale?.()) return;
         myChampBuilds = (mineRes.authored || []).filter((b) => b.championId === champ.id);
       } else {
         myChampBuilds = [];
@@ -73,8 +75,9 @@ export async function renderChampionDetailView(container, championId, ctx) {
             ${communityBuilds
               .map((b) =>
                 renderBuildCard(b, {
-                  showOwnerActions: Boolean(state.user && b.authorId === state.user.id),
+                  showOwnerActions: Boolean(state.user && (b.authorId === state.user.id || state.user.isAdmin)),
                   currentUserId: state.user?.id ?? null,
+                  isAdmin: Boolean(state.user?.isAdmin),
                 })
               )
               .join('')}
@@ -175,5 +178,6 @@ export async function renderChampionDetailView(container, championId, ctx) {
 
   renderContent();
   await fetchData();
+  if (ctx.isStale?.()) return;
   renderContent();
 }

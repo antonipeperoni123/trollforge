@@ -1,7 +1,9 @@
 import { api } from '../api.js';
 import { LANES, PRESET_TAGS, getChampion, getItem } from '../ddragon.js';
-import { escapeHtml, state } from '../state.js';
+import { escapeHtml, normalizeText, state } from '../state.js';
 import { renderBuildCard } from '../components/buildCard.js';
+
+const PAGE_SIZE = 18;
 
 let exploreFilters = {
   search: '',
@@ -12,30 +14,48 @@ let exploreFilters = {
 };
 
 export async function renderExploreView(container, ctx) {
+  let rawBuilds = [];
   let builds = [];
+  let visibleLimit = PAGE_SIZE;
   let loading = true;
+
+  function applyLocalSearch() {
+    const q = normalizeText(exploreFilters.search).trim();
+    if (!q) {
+      builds = rawBuilds;
+      return;
+    }
+    builds = rawBuilds.filter((b) => {
+      const champ = getChampion(b.championId);
+      const itemNames = (b.items || [])
+        .filter(Boolean)
+        .map((id) => getItem(id)?.name || '')
+        .join(' ');
+      const hay = normalizeText(
+        `${b.title} ${b.championId} ${champ?.name || ''} ${champ?.title || ''} ${b.authorName} ${b.authorTag} ${b.guide} ${(b.tags || []).join(' ')} ${b.patchVersion || ''} ${itemNames}`
+      );
+      return hay.includes(q);
+    });
+  }
 
   async function fetchBuilds() {
     loading = true;
     try {
-      const q = exploreFilters.search.trim().toLowerCase();
-      const apiParams = { ...exploreFilters, search: '' };
+      const apiParams = {
+        lane: exploreFilters.lane,
+        trollLevel: exploreFilters.trollLevel,
+        tag: exploreFilters.tag,
+        sort: exploreFilters.sort,
+      };
       const res = await api.getBuilds(apiParams);
-      let list = res.builds || [];
-      if (q) {
-        list = list.filter((b) => {
-          const champ = getChampion(b.championId);
-          const itemNames = (b.items || [])
-            .filter(Boolean)
-            .map((id) => getItem(id)?.name || '')
-            .join(' ');
-          const hay = `${b.title} ${b.championId} ${champ?.name || ''} ${champ?.title || ''} ${b.authorName} ${b.authorTag} ${b.guide} ${(b.tags || []).join(' ')} ${itemNames}`.toLowerCase();
-          return hay.includes(q);
-        });
-      }
-      builds = list;
+      if (ctx.isStale?.()) return;
+      rawBuilds = res.builds || [];
+      visibleLimit = PAGE_SIZE;
+      applyLocalSearch();
     } catch (err) {
+      if (ctx.isStale?.()) return;
       console.error(err);
+      rawBuilds = [];
       builds = [];
     } finally {
       loading = false;
@@ -78,18 +98,35 @@ export async function renderExploreView(container, ctx) {
       return;
     }
 
+    const shown = builds.slice(0, visibleLimit);
+    const hasMore = builds.length > visibleLimit;
+
     resEl.innerHTML = `
       <div class="builds-grid">
-        ${builds
+        ${shown
           .map((b) =>
             renderBuildCard(b, {
-              showOwnerActions: Boolean(state.user && b.authorId === state.user.id),
+              showOwnerActions: Boolean(state.user && (b.authorId === state.user.id || state.user.isAdmin)),
               currentUserId: state.user?.id ?? null,
+              isAdmin: Boolean(state.user?.isAdmin),
             })
           )
           .join('')}
       </div>
+      ${
+        hasMore
+          ? `<div style="text-align:center;margin-top:22px;">
+              <button type="button" class="btn btn-outline" id="btn-explore-more">
+                Pokaż więcej (${builds.length - visibleLimit} pozostało)
+              </button>
+            </div>`
+          : ''
+      }
     `;
+    resEl.querySelector('#btn-explore-more')?.addEventListener('click', () => {
+      visibleLimit += PAGE_SIZE;
+      renderResultsOnly();
+    });
   }
 
   container.innerHTML = `
@@ -156,14 +193,11 @@ export async function renderExploreView(container, ctx) {
     renderExploreView(container, ctx);
   });
 
-  let debounceTimer = null;
   container.querySelector('#exp-search')?.addEventListener('input', (e) => {
     exploreFilters.search = e.target.value;
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(async () => {
-      await fetchBuilds();
-      renderResultsOnly();
-    }, 180);
+    visibleLimit = PAGE_SIZE;
+    applyLocalSearch();
+    renderResultsOnly();
   });
 
   container.querySelector('#exp-lane')?.addEventListener('change', async (e) => {
@@ -199,5 +233,6 @@ export async function renderExploreView(container, ctx) {
 
   renderResultsOnly();
   await fetchBuilds();
+  if (ctx.isStale?.()) return;
   renderResultsOnly();
 }

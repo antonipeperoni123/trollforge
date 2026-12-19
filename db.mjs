@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,7 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
+  PRAGMA busy_timeout = 5000;
 
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,12 +106,24 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    actor_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id INTEGER,
+    summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE INDEX IF NOT EXISTS idx_builds_champ_status ON builds(champion_id, status);
   CREATE INDEX IF NOT EXISTS idx_builds_author ON builds(author_id);
   CREATE INDEX IF NOT EXISTS idx_comments_build ON comments(build_id);
   CREATE INDEX IF NOT EXISTS idx_match_reports_build ON match_reports(build_id);
   CREATE INDEX IF NOT EXISTS idx_reactions_build ON reactions(build_id);
   CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
+  CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
 `);
 
 // Non-destructive migrations for existing databases
@@ -128,6 +142,15 @@ db.exec(`
   }
   if (!cols.has('ban_reason')) {
     db.exec(`ALTER TABLE users ADD COLUMN ban_reason TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!cols.has('avatar_champion')) {
+    db.exec(`ALTER TABLE users ADD COLUMN avatar_champion TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!cols.has('main_lane')) {
+    db.exec(`ALTER TABLE users ADD COLUMN main_lane TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!cols.has('bio')) {
+    db.exec(`ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''`);
   }
 
   const buildCols = new Set(
@@ -151,6 +174,39 @@ db.exec(`
   if (!buildCols.has('is_featured')) {
     db.exec(`ALTER TABLE builds ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!buildCols.has('patch_version')) {
+    db.exec(`ALTER TABLE builds ADD COLUMN patch_version TEXT NOT NULL DEFAULT ''`);
+  }
+
+  const matchCols = new Set(
+    db
+      .prepare(`PRAGMA table_info(match_reports)`)
+      .all()
+      .map((c) => c.name)
+  );
+  if (!matchCols.has('kills')) {
+    db.exec(`ALTER TABLE match_reports ADD COLUMN kills INTEGER`);
+  }
+  if (!matchCols.has('deaths')) {
+    db.exec(`ALTER TABLE match_reports ADD COLUMN deaths INTEGER`);
+  }
+  if (!matchCols.has('assists')) {
+    db.exec(`ALTER TABLE match_reports ADD COLUMN assists INTEGER`);
+  }
+  if (!matchCols.has('game_mode')) {
+    db.exec(`ALTER TABLE match_reports ADD COLUMN game_mode TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!matchCols.has('note')) {
+    db.exec(`ALTER TABLE match_reports ADD COLUMN note TEXT NOT NULL DEFAULT ''`);
+  }
+}
+
+export function normalizeText(str) {
+  return String(str ?? '')
+    .toLowerCase()
+    .replace(/ł/g, 'l')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
 }
 
 export class AppError extends Error {
@@ -187,6 +243,9 @@ function sanitizeUser(row) {
     isAdmin: role === 'admin',
     isBanned: Boolean(row.is_banned),
     banReason: row.ban_reason || '',
+    avatarChampion: row.avatar_champion || '',
+    mainLane: row.main_lane || '',
+    bio: row.bio || '',
     createdAt: row.created_at,
   };
 }
@@ -227,11 +286,27 @@ export function createSession(userId) {
   return token;
 }
 
+export function purgeExpiredSessions() {
+  try {
+    db.prepare(`DELETE FROM sessions WHERE expires_at < ?`).run(new Date().toISOString());
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+export function hasDemoAccount() {
+  const row = db
+    .prepare(`SELECT 1 AS ok FROM users WHERE username_lower = 'szalonyteemo' AND is_banned = 0 LIMIT 1`)
+    .get();
+  return Boolean(row);
+}
+
 export function getUserBySessionToken(token) {
   if (!token || typeof token !== 'string') return null;
   const row = db
     .prepare(
-      `SELECT u.id, u.username, u.riot_tag, u.role, u.is_banned, u.ban_reason, u.created_at, s.expires_at
+      `SELECT u.id, u.username, u.riot_tag, u.role, u.is_banned, u.ban_reason,
+              u.avatar_champion, u.main_lane, u.bio, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`
@@ -260,8 +335,8 @@ export function registerUser({ username, riotTag, password }) {
   if (!/^[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ _.-]+$/.test(name)) {
     throw new AppError(400, 'Nick zawiera niedozwolone znaki.');
   }
-  if (pass.length < 4 || pass.length > 100) {
-    throw new AppError(400, 'Hasło musi mieć co najmniej 4 znaki.');
+  if (pass.length < 6 || pass.length > 100) {
+    throw new AppError(400, 'Hasło musi mieć co najmniej 6 znaków.');
   }
 
   const lower = name.toLowerCase();
@@ -278,7 +353,11 @@ export function registerUser({ username, riotTag, password }) {
 
   const userId = Number(info.lastInsertRowid);
   const user = sanitizeUser(
-    db.prepare(`SELECT id, username, riot_tag, role, is_banned, ban_reason, created_at FROM users WHERE id = ?`).get(userId)
+    db
+      .prepare(
+        `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, created_at FROM users WHERE id = ?`
+      )
+      .get(userId)
   );
   const token = createSession(userId);
   return { user, token };
@@ -296,7 +375,7 @@ export function loginUser({ username, password }) {
     const compact = raw.replace(/\s*#\s*/g, '#').toLowerCase();
     row = db
       .prepare(
-        `SELECT id, username, riot_tag, role, is_banned, ban_reason, password_hash, created_at
+        `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, password_hash, created_at
          FROM users
          WHERE LOWER(username || riot_tag) = ?`
       )
@@ -305,7 +384,7 @@ export function loginUser({ username, password }) {
       const onlyName = raw.split('#')[0].trim().toLowerCase();
       row = db
         .prepare(
-          `SELECT id, username, riot_tag, role, is_banned, ban_reason, password_hash, created_at
+          `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, password_hash, created_at
            FROM users
            WHERE username_lower = ?`
         )
@@ -314,7 +393,7 @@ export function loginUser({ username, password }) {
   } else {
     row = db
       .prepare(
-        `SELECT id, username, riot_tag, role, is_banned, ban_reason, password_hash, created_at
+        `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, password_hash, created_at
          FROM users
          WHERE username_lower = ?`
       )
@@ -365,6 +444,12 @@ function safeParseJsonObject(str) {
 
 const VALID_SHARDS = new Set(['adaptive', 'as', 'ah', 'ms', 'hp_scale', 'hp_flat', 'tenacity']);
 const VALID_SKILLS = new Set(['Q', 'W', 'E', 'R']);
+const VALID_GAME_MODES = new Set(['', 'Ranked', 'Normal', 'ARAM', 'Flex', 'Custom']);
+const KNOWN_BOOT_IDS = new Set([
+  '1001', '2422', '3006', '3009', '3010', '3013', '3020', '3047',
+  '3111', '3117', '3158', '3170', '3171', '3172', '3173', '3174',
+  '3175', '3176',
+]);
 
 function formatBuildRow(row) {
   if (!row) return null;
@@ -408,10 +493,12 @@ function formatBuildRow(row) {
     authorId: Number(row.author_id),
     authorName: row.author_name,
     authorTag: row.author_tag,
+    authorAvatar: row.author_avatar || '',
     championId: row.champion_id,
     title: row.title,
     lane: row.lane,
     trollLevel: Number(row.troll_level),
+    patchVersion: row.patch_version || '',
     items,
     starterItems,
     situationalItems,
@@ -482,10 +569,17 @@ function normalizeBuildPayload(payload) {
   });
 
   const seenItems = new Set();
+  let bootCount = 0;
   for (const itemId of items) {
     if (!itemId) continue;
     if (seenItems.has(itemId)) {
       throw new AppError(400, 'Nie możesz dodać tego samego przedmiotu wielokrotnie w głównym buildzie.');
+    }
+    if (KNOWN_BOOT_IDS.has(itemId)) {
+      bootCount += 1;
+      if (bootCount > 1) {
+        throw new AppError(400, 'Możesz mieć maksymalnie 1 parę butów w głównym buildzie.');
+      }
     }
     seenItems.add(itemId);
   }
@@ -545,6 +639,12 @@ function normalizeBuildPayload(payload) {
 
   const spell1Id = payload.spell1Id ? String(payload.spell1Id).trim().slice(0, 40) : null;
   const spell2Id = payload.spell2Id ? String(payload.spell2Id).trim().slice(0, 40) : null;
+  if (spell1Id && spell2Id && spell1Id === spell2Id) {
+    throw new AppError(400, 'Wybierz dwa różne czary przywoływacza.');
+  }
+
+  const rawPatch = String(payload.patchVersion || '').trim();
+  const patchVersion = /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(rawPatch) ? rawPatch : '';
 
   const skillOrderRaw = String(payload.skillOrder || 'Q > W > E').trim();
   const skillOrder = VALID_SKILL_ORDERS.has(skillOrderRaw) ? skillOrderRaw : 'Q > W > E';
@@ -558,12 +658,16 @@ function normalizeBuildPayload(payload) {
   if (!VALID_STATUSES.has(status)) {
     throw new AppError(400, 'Nieprawidłowy status builda.');
   }
+  if (status === 'published' && items.filter(Boolean).length === 0) {
+    throw new AppError(400, 'Opublikowany build musi zawierać co najmniej 1 przedmiot.');
+  }
 
   return {
     championId,
     title,
     lane,
     trollLevel,
+    patchVersion,
     items,
     starterItems,
     situationalItems,
@@ -586,6 +690,8 @@ const BASE_BUILD_SELECT = `
     b.*,
     u.username AS author_name,
     u.riot_tag AS author_tag,
+    u.avatar_champion AS author_avatar,
+    u.is_banned AS author_is_banned,
     (SELECT COUNT(*) FROM votes v WHERE v.build_id = b.id) AS vote_count,
     (SELECT COUNT(*) FROM comments c WHERE c.build_id = b.id) AS comment_count,
     (SELECT COUNT(*) FROM match_reports mr WHERE mr.build_id = b.id AND mr.result = 'win') AS win_count,
@@ -624,7 +730,7 @@ export function listPublishedBuilds({
   sort = 'popular',
   viewerUserId = null,
 } = {}) {
-  const where = [`b.status = 'published'`];
+  const where = [`b.status = 'published'`, `u.is_banned = 0`];
   const params = { viewerId: viewerUserId ? Number(viewerUserId) : null };
 
   if (championId) {
@@ -642,17 +748,6 @@ export function listPublishedBuilds({
       params.trollLevel = lvl;
     }
   }
-  if (tag) {
-    where.push(`LOWER(b.tags_json) LIKE :tagLike`);
-    params.tagLike = `%"${String(tag).trim().toLowerCase()}"%`;
-  }
-  if (search) {
-    const q = `%${String(search).trim().toLowerCase()}%`;
-    where.push(
-      `(LOWER(b.title) LIKE :q OR LOWER(b.champion_id) LIKE :q OR LOWER(u.username) LIKE :q OR LOWER(b.guide) LIKE :q OR LOWER(b.tags_json) LIKE :q)`
-    );
-    params.q = q;
-  }
 
   let orderBy = `vote_count DESC, b.updated_at DESC, b.id DESC`;
   if (sort === 'newest') {
@@ -662,8 +757,26 @@ export function listPublishedBuilds({
   }
 
   const sql = `${BASE_BUILD_SELECT} WHERE ${where.join(' AND ')} ORDER BY b.is_featured DESC, ${orderBy}`;
-  const rows = db.prepare(sql).all(params);
-  return rows.map(formatBuildRow);
+  let list = db.prepare(sql).all(params).map(formatBuildRow);
+
+  if (tag) {
+    const normTag = normalizeText(tag).trim();
+    if (normTag) {
+      list = list.filter((b) => (b.tags || []).some((t) => normalizeText(t) === normTag));
+    }
+  }
+  if (search) {
+    const q = normalizeText(search).trim();
+    if (q) {
+      list = list.filter((b) => {
+        const hay = normalizeText(
+          `${b.title} ${b.championId} ${b.authorName} ${b.authorTag} ${b.guide} ${(b.tags || []).join(' ')} ${b.patchVersion}`
+        );
+        return hay.includes(q);
+      });
+    }
+  }
+  return list;
 }
 
 export function listUserBuilds(userId) {
@@ -680,7 +793,7 @@ export function listUserBuilds(userId) {
     .prepare(
       `${BASE_BUILD_SELECT}
        JOIN bookmarks fbm ON fbm.build_id = b.id AND fbm.user_id = :uid
-       WHERE b.status = 'published' OR b.author_id = :uid
+       WHERE (b.status = 'published' AND u.is_banned = 0) OR b.author_id = :uid
        ORDER BY fbm.created_at DESC, b.id DESC`
     )
     .all({ viewerId: uid, uid });
@@ -695,10 +808,11 @@ export function getChampionBuildStats(viewerUserId = null) {
   const stats = {};
   const pubRows = db
     .prepare(
-      `SELECT champion_id, COUNT(*) AS cnt
-       FROM builds
-       WHERE status = 'published'
-       GROUP BY champion_id`
+      `SELECT b.champion_id, COUNT(*) AS cnt
+       FROM builds b
+       JOIN users u ON u.id = b.author_id
+       WHERE b.status = 'published' AND u.is_banned = 0
+       GROUP BY b.champion_id`
     )
     .all();
 
@@ -741,14 +855,18 @@ export function getBuildById(buildId, viewerUserId = null, isAdmin = false) {
   if (row.status === 'draft' && Number(row.author_id) !== viewerId && !isAdmin) {
     throw new AppError(403, 'Ten build jest prywatnym szkicem autora.');
   }
+  if (row.author_is_banned && Number(row.author_id) !== viewerId && !isAdmin) {
+    throw new AppError(404, 'Nie znaleziono builda.');
+  }
 
   const build = formatBuildRow(row);
   const commentRows = db
     .prepare(
-      `SELECT c.id, c.build_id, c.author_id, c.body, c.created_at, u.username AS author_name, u.riot_tag AS author_tag
+      `SELECT c.id, c.build_id, c.author_id, c.body, c.created_at,
+              u.username AS author_name, u.riot_tag AS author_tag, u.avatar_champion AS author_avatar
        FROM comments c
        JOIN users u ON u.id = c.author_id
-       WHERE c.build_id = ?
+       WHERE c.build_id = ? AND u.is_banned = 0
        ORDER BY c.created_at DESC, c.id DESC`
     )
     .all(id);
@@ -759,9 +877,35 @@ export function getBuildById(buildId, viewerUserId = null, isAdmin = false) {
     authorId: Number(c.author_id),
     authorName: c.author_name,
     authorTag: c.author_tag,
+    authorAvatar: c.author_avatar || '',
     body: c.body,
     createdAt: c.created_at,
   }));
+
+  const matchSummary = getBuildMatchSummary(id);
+  build.avgKda = matchSummary.avgKda;
+  build.recentMatches = matchSummary.recentMatches;
+  if (viewerId) {
+    const myRow = db
+      .prepare(
+        `SELECT result, kills, deaths, assists, game_mode, note, updated_at
+         FROM match_reports WHERE user_id = ? AND build_id = ?`
+      )
+      .get(viewerId, id);
+    build.myMatch = myRow
+      ? {
+          result: myRow.result,
+          kills: myRow.kills !== null && myRow.kills !== undefined ? Number(myRow.kills) : null,
+          deaths: myRow.deaths !== null && myRow.deaths !== undefined ? Number(myRow.deaths) : null,
+          assists: myRow.assists !== null && myRow.assists !== undefined ? Number(myRow.assists) : null,
+          gameMode: myRow.game_mode || '',
+          note: myRow.note || '',
+          updatedAt: myRow.updated_at,
+        }
+      : null;
+  } else {
+    build.myMatch = null;
+  }
 
   return build;
 }
@@ -771,11 +915,11 @@ export function createBuild(userId, payload) {
   const info = db
     .prepare(
       `INSERT INTO builds (
-        author_id, champion_id, title, lane, troll_level, items_json,
+        author_id, champion_id, title, lane, troll_level, patch_version, items_json,
         starter_items_json, situational_items_json,
         primary_rune_tree, keystone_id, secondary_rune_tree, runes_json,
         spell1_id, spell2_id, skill_order, skill_levels_json, tags_json, guide, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       Number(userId),
@@ -783,6 +927,7 @@ export function createBuild(userId, payload) {
       data.title,
       data.lane,
       data.trollLevel,
+      data.patchVersion,
       JSON.stringify(data.items),
       JSON.stringify(data.starterItems),
       JSON.stringify(data.situationalItems),
@@ -802,18 +947,23 @@ export function createBuild(userId, payload) {
   return getBuildById(Number(info.lastInsertRowid), userId);
 }
 
-export function updateBuild(userId, buildId, payload) {
+export function updateBuild(userId, buildId, payload, isAdmin = false) {
   const id = Number(buildId);
-  const existing = db.prepare(`SELECT id, author_id FROM builds WHERE id = ?`).get(id);
+  const existing = db.prepare(`SELECT id, author_id, patch_version FROM builds WHERE id = ?`).get(id);
   if (!existing) throw new AppError(404, 'Nie znaleziono builda.');
-  if (Number(existing.author_id) !== Number(userId)) {
+  if (Number(existing.author_id) !== Number(userId) && !isAdmin) {
     throw new AppError(403, 'Możesz edytować tylko własne buildy.');
   }
 
   const data = normalizeBuildPayload(payload);
+  const nextPatch =
+    payload && Object.prototype.hasOwnProperty.call(payload, 'patchVersion')
+      ? data.patchVersion
+      : existing.patch_version || '';
+
   db.prepare(
     `UPDATE builds SET
-      champion_id = ?, title = ?, lane = ?, troll_level = ?, items_json = ?,
+      champion_id = ?, title = ?, lane = ?, troll_level = ?, patch_version = ?, items_json = ?,
       starter_items_json = ?, situational_items_json = ?,
       primary_rune_tree = ?, keystone_id = ?, secondary_rune_tree = ?, runes_json = ?,
       spell1_id = ?, spell2_id = ?, skill_order = ?, skill_levels_json = ?, tags_json = ?, guide = ?,
@@ -824,6 +974,7 @@ export function updateBuild(userId, buildId, payload) {
     data.title,
     data.lane,
     data.trollLevel,
+    nextPatch,
     JSON.stringify(data.items),
     JSON.stringify(data.starterItems),
     JSON.stringify(data.situationalItems),
@@ -841,7 +992,7 @@ export function updateBuild(userId, buildId, payload) {
     id
   );
 
-  return getBuildById(id, userId);
+  return getBuildById(id, userId, isAdmin);
 }
 
 export function updateBuildStatus(userId, buildId, status, isAdmin = false) {
@@ -977,8 +1128,8 @@ export function ensureAdminAccount({ login, password }) {
   const name = split.username;
   const tag = split.riotTag;
   const pass = String(password || '');
-  if (!name || name.length < 3 || pass.length < 4) {
-    throw new AppError(400, 'Login admina (min. 3 znaki) oraz hasło (min. 4 znaki) są wymagane.');
+  if (!name || name.length < 3 || pass.length < 6) {
+    throw new AppError(400, 'Login admina (min. 3 znaki) oraz hasło (min. 6 znaków) są wymagane.');
   }
   const lower = name.toLowerCase();
   const hash = hashPassword(pass);
@@ -990,7 +1141,11 @@ export function ensureAdminAccount({ login, password }) {
       `UPDATE users SET username = ?, riot_tag = ?, role = 'admin', is_banned = 0, ban_reason = '', password_hash = ? WHERE id = ?`
     ).run(name, tag, hash, id);
     return sanitizeUser(
-      db.prepare(`SELECT id, username, riot_tag, role, is_banned, ban_reason, created_at FROM users WHERE id = ?`).get(id)
+      db
+        .prepare(
+          `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, created_at FROM users WHERE id = ?`
+        )
+        .get(id)
     );
   }
 
@@ -1002,7 +1157,11 @@ export function ensureAdminAccount({ login, password }) {
     .run(name, lower, tag, hash);
   const id = Number(info.lastInsertRowid);
   return sanitizeUser(
-    db.prepare(`SELECT id, username, riot_tag, role, is_banned, ban_reason, created_at FROM users WHERE id = ?`).get(id)
+    db
+      .prepare(
+        `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, created_at FROM users WHERE id = ?`
+      )
+      .get(id)
   );
 }
 
@@ -1047,26 +1206,29 @@ export function getAdminOverview() {
 }
 
 export function adminListUsers(search = '') {
-  const q = String(search || '').trim().toLowerCase();
-  const where = q ? `WHERE LOWER(u.username || u.riot_tag) LIKE :q OR LOWER(u.role) LIKE :q` : '';
-  const params = q ? { q: `%${q}%` } : {};
+  const q = normalizeText(search).trim();
   const rows = db
     .prepare(
       `SELECT
-        u.id, u.username, u.riot_tag, u.role, u.is_banned, u.ban_reason, u.created_at,
+        u.id, u.username, u.riot_tag, u.role, u.is_banned, u.ban_reason,
+        u.avatar_champion, u.main_lane, u.bio, u.created_at,
         (SELECT COUNT(*) FROM builds b WHERE b.author_id = u.id) AS build_count,
         (SELECT COUNT(*) FROM comments c WHERE c.author_id = u.id) AS comment_count
        FROM users u
-       ${where}
        ORDER BY (CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END), u.id DESC`
     )
-    .all(params);
+    .all();
 
-  return rows.map((r) => ({
+  const mapped = rows.map((r) => ({
     ...sanitizeUser(r),
     buildCount: Number(r.build_count || 0),
     commentCount: Number(r.comment_count || 0),
   }));
+
+  if (!q) return mapped;
+  return mapped.filter((u) =>
+    normalizeText(`${u.username}${u.riotTag} ${u.role} ${u.mainLane}`).includes(q)
+  );
 }
 
 export function adminCreateUser({ username, riotTag, password, role = 'user' }) {
@@ -1080,8 +1242,8 @@ export function adminCreateUser({ username, riotTag, password, role = 'user' }) 
   if (!/^[a-zA-Z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ _.-]+$/.test(name)) {
     throw new AppError(400, 'Nick zawiera niedozwolone znaki.');
   }
-  if (pass.length < 4 || pass.length > 100) {
-    throw new AppError(400, 'Hasło musi mieć co najmniej 4 znaki.');
+  if (pass.length < 6 || pass.length > 100) {
+    throw new AppError(400, 'Hasło musi mieć co najmniej 6 znaków.');
   }
   const lower = name.toLowerCase();
   if (db.prepare(`SELECT id FROM users WHERE username_lower = ?`).get(lower)) {
@@ -1096,7 +1258,9 @@ export function adminCreateUser({ username, riotTag, password, role = 'user' }) 
     .run(name, lower, split.riotTag, safeRole, hashPassword(pass));
   const id = Number(info.lastInsertRowid);
   const row = db
-    .prepare(`SELECT id, username, riot_tag, role, is_banned, ban_reason, created_at FROM users WHERE id = ?`)
+    .prepare(
+      `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, created_at FROM users WHERE id = ?`
+    )
     .get(id);
   return { ...sanitizeUser(row), buildCount: 0, commentCount: 0 };
 }
@@ -1111,7 +1275,9 @@ export function adminSetUserRole(actorId, targetId, role) {
   if (!existing) throw new AppError(404, 'Nie znaleziono użytkownika.');
   db.prepare(`UPDATE users SET role = ? WHERE id = ?`).run(nextRole, tid);
   const row = db
-    .prepare(`SELECT id, username, riot_tag, role, is_banned, ban_reason, created_at FROM users WHERE id = ?`)
+    .prepare(
+      `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, created_at FROM users WHERE id = ?`
+    )
     .get(tid);
   return sanitizeUser(row);
 }
@@ -1138,7 +1304,9 @@ export function adminSetUserBan(actorId, targetId, isBanned, reason = '') {
     db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(tid);
   }
   const row = db
-    .prepare(`SELECT id, username, riot_tag, role, is_banned, ban_reason, created_at FROM users WHERE id = ?`)
+    .prepare(
+      `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, created_at FROM users WHERE id = ?`
+    )
     .get(tid);
   return sanitizeUser(row);
 }
@@ -1146,14 +1314,14 @@ export function adminSetUserBan(actorId, targetId, isBanned, reason = '') {
 export function adminResetUserPassword(targetId, newPassword) {
   const tid = Number(targetId);
   const pass = String(newPassword || '');
-  if (pass.length < 4 || pass.length > 100) {
-    throw new AppError(400, 'Nowe hasło musi mieć co najmniej 4 znaki.');
+  if (pass.length < 6 || pass.length > 100) {
+    throw new AppError(400, 'Nowe hasło musi mieć co najmniej 6 znaków.');
   }
-  const existing = db.prepare(`SELECT id FROM users WHERE id = ?`).get(tid);
+  const existing = db.prepare(`SELECT id, username FROM users WHERE id = ?`).get(tid);
   if (!existing) throw new AppError(404, 'Nie znaleziono użytkownika.');
   db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(pass), tid);
   db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(tid);
-  return { ok: true };
+  return { ok: true, username: existing.username };
 }
 
 export function adminDeleteUser(actorId, targetId) {
@@ -1174,25 +1342,22 @@ export function adminListBuilds({ search = '', status = '' } = {}) {
     where.push(`b.status = :status`);
     params.status = status;
   }
-  if (search) {
-    where.push(
-      `(LOWER(b.title) LIKE :q OR LOWER(b.champion_id) LIKE :q OR LOWER(u.username) LIKE :q OR LOWER(b.lane) LIKE :q)`
-    );
-    params.q = `%${String(search).trim().toLowerCase()}%`;
-  }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const rows = db
+  let list = db
     .prepare(`${BASE_BUILD_SELECT} ${whereSql} ORDER BY b.updated_at DESC, b.id DESC`)
-    .all(params);
-  return rows.map(formatBuildRow);
+    .all(params)
+    .map(formatBuildRow);
+
+  const q = normalizeText(search).trim();
+  if (q) {
+    list = list.filter((b) =>
+      normalizeText(`${b.title} ${b.championId} ${b.authorName} ${b.lane} ${b.patchVersion}`).includes(q)
+    );
+  }
+  return list;
 }
 
 export function adminListComments(search = '') {
-  const q = String(search || '').trim().toLowerCase();
-  const where = q
-    ? `WHERE LOWER(c.body) LIKE :q OR LOWER(u.username) LIKE :q OR LOWER(b.title) LIKE :q`
-    : '';
-  const params = q ? { q: `%${q}%` } : {};
   const rows = db
     .prepare(
       `SELECT
@@ -1202,12 +1367,11 @@ export function adminListComments(search = '') {
        FROM comments c
        JOIN users u ON u.id = c.author_id
        JOIN builds b ON b.id = c.build_id
-       ${where}
        ORDER BY c.created_at DESC, c.id DESC`
     )
-    .all(params);
+    .all();
 
-  return rows.map((r) => ({
+  const mapped = rows.map((r) => ({
     id: Number(r.id),
     buildId: Number(r.build_id),
     buildTitle: r.build_title,
@@ -1218,6 +1382,12 @@ export function adminListComments(search = '') {
     body: r.body,
     createdAt: r.created_at,
   }));
+
+  const q = normalizeText(search).trim();
+  if (!q) return mapped;
+  return mapped.filter((c) =>
+    normalizeText(`${c.body} ${c.authorName} ${c.buildTitle}`).includes(q)
+  );
 }
 
 function seedIfEmpty() {
@@ -1384,26 +1554,133 @@ function seedIfEmpty() {
   insertComment.run(createdIds[3], teemoId, 'Przeciwny Darius się śmiał przez pierwsze 3 minuty, potem już nie było mu do śmiechu.');
 }
 
-export function reportMatchResult(userId, buildId, result) {
+function getBuildMatchSummary(buildId) {
+  const id = Number(buildId);
+  const kdaRow = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS cnt,
+         AVG(mr.kills) AS avg_k,
+         AVG(mr.deaths) AS avg_d,
+         AVG(mr.assists) AS avg_a
+       FROM match_reports mr
+       JOIN users u ON u.id = mr.user_id
+       WHERE mr.build_id = ?
+         AND u.is_banned = 0
+         AND mr.kills IS NOT NULL
+         AND mr.deaths IS NOT NULL
+         AND mr.assists IS NOT NULL`
+    )
+    .get(id);
+
+  let avgKda = null;
+  if (kdaRow && Number(kdaRow.cnt) > 0) {
+    const k = Number(kdaRow.avg_k || 0);
+    const d = Number(kdaRow.avg_d || 0);
+    const a = Number(kdaRow.avg_a || 0);
+    avgKda = {
+      kills: Number(k.toFixed(1)),
+      deaths: Number(d.toFixed(1)),
+      assists: Number(a.toFixed(1)),
+      ratio: d > 0 ? Number(((k + a) / d).toFixed(2)) : Number((k + a).toFixed(2)),
+      count: Number(kdaRow.cnt),
+    };
+  }
+
+  const recentRows = db
+    .prepare(
+      `SELECT mr.user_id, mr.result, mr.kills, mr.deaths, mr.assists, mr.game_mode, mr.note, mr.updated_at,
+              u.username, u.riot_tag, u.avatar_champion
+       FROM match_reports mr
+       JOIN users u ON u.id = mr.user_id
+       WHERE mr.build_id = ? AND u.is_banned = 0
+       ORDER BY mr.updated_at DESC
+       LIMIT 15`
+    )
+    .all(id);
+
+  const recentMatches = recentRows.map((r) => ({
+    userId: Number(r.user_id),
+    username: r.username,
+    riotTag: r.riot_tag,
+    avatarChampion: r.avatar_champion || '',
+    result: r.result,
+    kills: r.kills !== null && r.kills !== undefined ? Number(r.kills) : null,
+    deaths: r.deaths !== null && r.deaths !== undefined ? Number(r.deaths) : null,
+    assists: r.assists !== null && r.assists !== undefined ? Number(r.assists) : null,
+    gameMode: r.game_mode || '',
+    note: r.note || '',
+    updatedAt: r.updated_at,
+  }));
+
+  return { avgKda, recentMatches };
+}
+
+function clampOptionalStat(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Math.trunc(Number(val));
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(99, n));
+}
+
+export function reportMatchResult(userId, buildId, input) {
   const uid = Number(userId);
   const id = Number(buildId);
-  const resVal = String(result || '').trim().toLowerCase();
+  const isObj = input && typeof input === 'object';
+  const resVal = String(isObj ? input.result : input || '').trim().toLowerCase();
   if (resVal !== 'win' && resVal !== 'loss') {
     throw new AppError(400, 'Wynik musi być "win" lub "loss".');
   }
+  const hasDetails = isObj ? Boolean(input.hasDetails) : false;
+
   const build = db.prepare(`SELECT id, status FROM builds WHERE id = ?`).get(id);
   if (!build) throw new AppError(404, 'Nie znaleziono builda.');
   if (build.status !== 'published') {
     throw new AppError(403, 'Nie można raportować gier dla prywatnego szkicu.');
   }
 
+  let k = null;
+  let d = null;
+  let a = null;
+  let gameMode = '';
+  let note = '';
+
+  if (hasDetails) {
+    const rawK = clampOptionalStat(input.kills);
+    const rawD = clampOptionalStat(input.deaths);
+    const rawA = clampOptionalStat(input.assists);
+    if (rawK !== null || rawD !== null || rawA !== null) {
+      k = rawK ?? 0;
+      d = rawD ?? 0;
+      a = rawA ?? 0;
+    }
+    const modeCandidate = String(input.gameMode || '').trim();
+    gameMode = VALID_GAME_MODES.has(modeCandidate) ? modeCandidate : '';
+    note = String(input.note || '').trim().slice(0, 180);
+  }
+
   const existing = db
-    .prepare(`SELECT result FROM match_reports WHERE user_id = ? AND build_id = ?`)
+    .prepare(`SELECT result, kills, deaths, assists, game_mode, note FROM match_reports WHERE user_id = ? AND build_id = ?`)
     .get(uid, id);
 
   let myMatchResult = null;
-  if (existing && existing.result === resVal) {
+  if (existing && existing.result === resVal && !hasDetails) {
     db.prepare(`DELETE FROM match_reports WHERE user_id = ? AND build_id = ?`).run(uid, id);
+  } else if (hasDetails) {
+    db.prepare(
+      `INSERT INTO match_reports (user_id, build_id, result, kills, deaths, assists, game_mode, note, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, build_id)
+       DO UPDATE SET
+         result = excluded.result,
+         kills = excluded.kills,
+         deaths = excluded.deaths,
+         assists = excluded.assists,
+         game_mode = excluded.game_mode,
+         note = excluded.note,
+         updated_at = datetime('now')`
+    ).run(uid, id, resVal, k, d, a, gameMode, note);
+    myMatchResult = resVal;
   } else {
     db.prepare(
       `INSERT INTO match_reports (user_id, build_id, result, updated_at)
@@ -1423,10 +1700,31 @@ export function reportMatchResult(userId, buildId, result) {
     )
     .get(id);
 
+  const summary = getBuildMatchSummary(id);
+  const myRow = db
+    .prepare(
+      `SELECT result, kills, deaths, assists, game_mode, note, updated_at
+       FROM match_reports WHERE user_id = ? AND build_id = ?`
+    )
+    .get(uid, id);
+
   return {
     myMatchResult,
     winCount: Number(counts.win_count || 0),
     lossCount: Number(counts.loss_count || 0),
+    avgKda: summary.avgKda,
+    recentMatches: summary.recentMatches,
+    myMatch: myRow
+      ? {
+          result: myRow.result,
+          kills: myRow.kills !== null && myRow.kills !== undefined ? Number(myRow.kills) : null,
+          deaths: myRow.deaths !== null && myRow.deaths !== undefined ? Number(myRow.deaths) : null,
+          assists: myRow.assists !== null && myRow.assists !== undefined ? Number(myRow.assists) : null,
+          gameMode: myRow.game_mode || '',
+          note: myRow.note || '',
+          updatedAt: myRow.updated_at,
+        }
+      : null,
   };
 }
 
@@ -1485,6 +1783,38 @@ export function computeTrollRank(publishedCount, totalVotes, isAdmin = false) {
   return { title: 'Nowicjusz Mety', color: '#94a3b8' };
 }
 
+function computeUserBadges(builds, totalVotes, isAdmin) {
+  const badges = [];
+  const publishedCount = builds.length;
+  const uniqueChamps = new Set(builds.map((b) => b.championId)).size;
+
+  if (isAdmin) {
+    badges.push({ id: 'guardian', icon: '🛡', label: 'Strażnik Chaosu', desc: 'Administrator TrollForge', color: '#d946ef' });
+  }
+  if (publishedCount >= 1) {
+    badges.push({ id: 'first_blood', icon: '⚔', label: 'Pierwsza Krew', desc: 'Opublikował przynajmniej 1 build', color: '#0ac8b9' });
+  }
+  if (uniqueChamps >= 5) {
+    badges.push({ id: 'collector', icon: '🎭', label: 'Kolekcjoner', desc: `Buildy na ${uniqueChamps} różnych postaciach`, color: '#c084fc' });
+  }
+  if (builds.some((b) => b.isFeatured)) {
+    badges.push({ id: 'featured_chef', icon: '👑', label: 'Kucharz Tygodnia', desc: 'Posiada build wyróżniony przez admina', color: '#facc15' });
+  }
+  if (builds.some((b) => b.lossCount >= 3 && b.winCount === 0)) {
+    badges.push({ id: 'zero_wr', icon: '💀', label: '0/10 Powerspike', desc: 'Build z 0% WR (min. 3 przegrane)', color: '#f87171' });
+  }
+  if (builds.some((b) => b.winCount + b.lossCount >= 3 && b.winCount / (b.winCount + b.lossCount) >= 0.6)) {
+    badges.push({ id: 'winning_troll', icon: '🏆', label: 'Działa w SoloQ', desc: 'Build z 60%+ WR (min. 3 gry)', color: '#4ade80' });
+  }
+  if (totalVotes >= 10) {
+    badges.push({ id: 'popular', icon: '🔥', label: 'Wyrocznia Mety', desc: 'Zebrał 10+ głosów +1 Troll', color: '#f97316' });
+  }
+  if (builds.some((b) => b.trollLevel === 5)) {
+    badges.push({ id: 'max_troll', icon: '☢', label: 'Permaban Enthusiast', desc: 'Opublikował build na poziomie 5/5', color: '#e879f9' });
+  }
+  return badges;
+}
+
 export function getPublicUserProfile(identifier, viewerUserId = null) {
   const raw = String(identifier || '').trim();
   if (!raw) throw new AppError(400, 'Nieprawidłowy nick.');
@@ -1493,7 +1823,7 @@ export function getPublicUserProfile(identifier, viewerUserId = null) {
   if (raw.includes('#')) {
     row = db
       .prepare(
-        `SELECT id, username, riot_tag, role, is_banned, created_at
+        `SELECT id, username, riot_tag, role, is_banned, avatar_champion, main_lane, bio, created_at
          FROM users WHERE LOWER(username || riot_tag) = ?`
       )
       .get(raw.replace(/\s*#\s*/g, '#').toLowerCase());
@@ -1501,7 +1831,7 @@ export function getPublicUserProfile(identifier, viewerUserId = null) {
   if (!row) {
     row = db
       .prepare(
-        `SELECT id, username, riot_tag, role, is_banned, created_at
+        `SELECT id, username, riot_tag, role, is_banned, avatar_champion, main_lane, bio, created_at
          FROM users WHERE username_lower = ?`
       )
       .get(raw.toLowerCase());
@@ -1530,6 +1860,7 @@ export function getPublicUserProfile(identifier, viewerUserId = null) {
     ? Number((builds.reduce((sum, b) => sum + b.trollLevel, 0) / publishedCount).toFixed(1))
     : 0;
   const isAdmin = row.role === 'admin';
+  const badges = computeUserBadges(builds, totalVotes, isAdmin);
 
   return {
     user: {
@@ -1537,9 +1868,13 @@ export function getPublicUserProfile(identifier, viewerUserId = null) {
       username: row.username,
       riotTag: row.riot_tag,
       isAdmin,
+      avatarChampion: row.avatar_champion || '',
+      mainLane: row.main_lane || '',
+      bio: row.bio || '',
       createdAt: row.created_at,
       rank: computeTrollRank(publishedCount, totalVotes, isAdmin),
     },
+    badges,
     stats: {
       publishedCount,
       totalVotes,
@@ -1559,7 +1894,7 @@ export function getLeaderboard(viewerUserId = null) {
   const topBuildRows = db
     .prepare(
       `${BASE_BUILD_SELECT}
-       WHERE b.status = 'published'
+       WHERE b.status = 'published' AND u.is_banned = 0
        ORDER BY vote_count DESC, b.updated_at DESC, b.id DESC
        LIMIT 10`
     )
@@ -1570,6 +1905,7 @@ export function getLeaderboard(viewerUserId = null) {
     .prepare(
       `${BASE_BUILD_SELECT}
        WHERE b.status = 'published'
+         AND u.is_banned = 0
          AND (
            (SELECT COUNT(*) FROM match_reports mr WHERE mr.build_id = b.id AND mr.result IN ('win','loss')) >= 2
          )
@@ -1586,7 +1922,7 @@ export function getLeaderboard(viewerUserId = null) {
   const creatorRows = db
     .prepare(
       `SELECT
-        u.id, u.username, u.riot_tag, u.role, u.created_at,
+        u.id, u.username, u.riot_tag, u.role, u.avatar_champion, u.created_at,
         COUNT(DISTINCT b.id) AS build_count,
         (SELECT COUNT(*) FROM votes v JOIN builds b2 ON b2.id = v.build_id WHERE b2.author_id = u.id AND b2.status = 'published') AS total_votes,
         (SELECT COUNT(*) FROM match_reports mr JOIN builds b3 ON b3.id = mr.build_id WHERE b3.author_id = u.id AND b3.status = 'published' AND mr.result = 'win') AS win_count,
@@ -1611,6 +1947,7 @@ export function getLeaderboard(viewerUserId = null) {
       id: Number(r.id),
       username: r.username,
       riotTag: r.riot_tag,
+      avatarChampion: r.avatar_champion || '',
       isAdmin,
       buildCount,
       totalVotes,
@@ -1626,9 +1963,10 @@ export function getLeaderboard(viewerUserId = null) {
       `SELECT
         b.champion_id,
         COUNT(*) AS build_count,
-        (SELECT COUNT(*) FROM votes v JOIN builds b2 ON b2.id = v.build_id WHERE b2.champion_id = b.champion_id AND b2.status = 'published') AS total_votes
+        (SELECT COUNT(*) FROM votes v JOIN builds b2 ON b2.id = v.build_id JOIN users u2 ON u2.id = b2.author_id WHERE b2.champion_id = b.champion_id AND b2.status = 'published' AND u2.is_banned = 0) AS total_votes
        FROM builds b
-       WHERE b.status = 'published'
+       JOIN users u ON u.id = b.author_id
+       WHERE b.status = 'published' AND u.is_banned = 0
        GROUP BY b.champion_id
        ORDER BY build_count DESC, total_votes DESC
        LIMIT 8`
@@ -1699,7 +2037,7 @@ export function adminSetBuildFeatured(buildId, isFeatured) {
   const id = Number(buildId);
   const existing = db.prepare(`SELECT id FROM builds WHERE id = ?`).get(id);
   if (!existing) throw new AppError(404, 'Nie znaleziono builda.');
-  db.prepare(`UPDATE builds SET is_featured = ?, updated_at = datetime('now') WHERE id = ?`).run(
+  db.prepare(`UPDATE builds SET is_featured = ? WHERE id = ?`).run(
     isFeatured ? 1 : 0,
     id
   );
@@ -1839,14 +2177,54 @@ export function adminDeleteReport(reportId) {
   return { ok: true };
 }
 
-export function updateOwnProfile(userId, { riotTag }) {
+export function updateOwnProfile(userId, payload = {}) {
   const uid = Number(userId);
-  const tag = normalizeRiotTag(riotTag);
-  const existing = db.prepare(`SELECT id FROM users WHERE id = ?`).get(uid);
+  const existing = db
+    .prepare(`SELECT id, riot_tag, avatar_champion, main_lane, bio FROM users WHERE id = ?`)
+    .get(uid);
   if (!existing) throw new AppError(404, 'Nie znaleziono użytkownika.');
-  db.prepare(`UPDATE users SET riot_tag = ? WHERE id = ?`).run(tag, uid);
+
+  const tag = Object.prototype.hasOwnProperty.call(payload, 'riotTag')
+    ? normalizeRiotTag(payload.riotTag)
+    : existing.riot_tag;
+
+  let avatarChampion = existing.avatar_champion || '';
+  if (Object.prototype.hasOwnProperty.call(payload, 'avatarChampion')) {
+    const rawAv = String(payload.avatarChampion || '').trim();
+    if (!rawAv) {
+      avatarChampion = '';
+    } else if (/^[A-Za-z0-9_]{1,40}$/.test(rawAv)) {
+      avatarChampion = rawAv;
+    } else {
+      throw new AppError(400, 'Nieprawidłowy avatar bohatera.');
+    }
+  }
+
+  let mainLane = existing.main_lane || '';
+  if (Object.prototype.hasOwnProperty.call(payload, 'mainLane')) {
+    const rawLane = String(payload.mainLane || '').trim().toUpperCase();
+    if (!rawLane) {
+      mainLane = '';
+    } else if (rawLane === 'FILL' || VALID_LANES.has(rawLane)) {
+      mainLane = rawLane;
+    } else {
+      throw new AppError(400, 'Nieprawidłowa główna linia.');
+    }
+  }
+
+  let bio = existing.bio || '';
+  if (Object.prototype.hasOwnProperty.call(payload, 'bio')) {
+    bio = String(payload.bio || '').trim().slice(0, 160);
+  }
+
+  db.prepare(
+    `UPDATE users SET riot_tag = ?, avatar_champion = ?, main_lane = ?, bio = ? WHERE id = ?`
+  ).run(tag, avatarChampion, mainLane, bio, uid);
+
   const row = db
-    .prepare(`SELECT id, username, riot_tag, role, is_banned, ban_reason, created_at FROM users WHERE id = ?`)
+    .prepare(
+      `SELECT id, username, riot_tag, role, is_banned, ban_reason, avatar_champion, main_lane, bio, created_at FROM users WHERE id = ?`
+    )
     .get(uid);
   return sanitizeUser(row);
 }
@@ -1856,15 +2234,75 @@ export function changeOwnPassword(userId, { currentPassword, newPassword }) {
   const curr = String(currentPassword || '');
   const next = String(newPassword || '');
   if (!curr) throw new AppError(400, 'Podaj aktualne hasło.');
-  if (next.length < 4 || next.length > 100) {
-    throw new AppError(400, 'Nowe hasło musi mieć co najmniej 4 znaki.');
+  if (next.length < 6 || next.length > 100) {
+    throw new AppError(400, 'Nowe hasło musi mieć co najmniej 6 znaków.');
   }
   const row = db.prepare(`SELECT id, password_hash FROM users WHERE id = ?`).get(uid);
   if (!row || !verifyPassword(curr, row.password_hash)) {
     throw new AppError(401, 'Aktualne hasło jest nieprawidłowe.');
   }
   db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(next), uid);
-  return { ok: true };
+  db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(uid);
+  const token = createSession(uid);
+  return { ok: true, token };
+}
+
+export function recordAuditLog({
+  actorId = null,
+  actorName = 'System',
+  action = 'event',
+  targetType = '',
+  targetId = null,
+  summary = '',
+}) {
+  try {
+    db.prepare(
+      `INSERT INTO audit_logs (actor_id, actor_name, action, target_type, target_id, summary)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      actorId !== null && actorId !== undefined ? Number(actorId) : null,
+      String(actorName || 'System').slice(0, 60),
+      String(action || 'event').slice(0, 40),
+      String(targetType || '').slice(0, 30),
+      targetId !== null && targetId !== undefined && Number.isFinite(Number(targetId))
+        ? Number(targetId)
+        : null,
+      String(summary || '').slice(0, 300)
+    );
+  } catch {
+    // Non-fatal audit logging
+  }
+}
+
+export function adminListAuditLogs(limit = 120) {
+  const safeLimit = Math.max(1, Math.min(300, Number(limit) || 120));
+  const rows = db
+    .prepare(
+      `SELECT id, actor_id, actor_name, action, target_type, target_id, summary, created_at
+       FROM audit_logs
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(safeLimit);
+
+  return rows.map((r) => ({
+    id: Number(r.id),
+    actorId: r.actor_id !== null ? Number(r.actor_id) : null,
+    actorName: r.actor_name,
+    action: r.action,
+    targetType: r.target_type || '',
+    targetId: r.target_id !== null ? Number(r.target_id) : null,
+    summary: r.summary || '',
+    createdAt: r.created_at,
+  }));
+}
+
+export function createBackupSnapshot() {
+  const filename = `trollforge-backup-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`;
+  const tempPath = path.join(os.tmpdir(), filename);
+  const safeSqlPath = tempPath.replace(/'/g, "''");
+  db.exec(`VACUUM INTO '${safeSqlPath}'`);
+  return tempPath;
 }
 
 function seedDemoReactionsIfEmpty() {
@@ -1914,6 +2352,8 @@ if (process.env.SEED_DEMO !== 'false') {
   seedDemoMatchReportsIfEmpty();
   seedDemoReactionsIfEmpty();
 }
+
+purgeExpiredSessions();
 
 if (process.env.ADMIN_LOGIN && process.env.ADMIN_PASSWORD) {
   ensureAdminAccount({
